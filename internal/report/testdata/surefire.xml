@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="3.0" name="com.example.integration.BalanceTest" time="0.05" tests="3" errors="0" skipped="1" failures="1">
+  <properties>
+    <property name="java.version" value="21"/>
+  </properties>
+  <testcase name="pass" classname="com.example.integration.BalanceTest" time="0.01"/>
+  <testcase name="fail" classname="com.example.integration.BalanceTest" time="0.02">
+    <failure message="expected: &lt;200&gt; but was: &lt;403&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;200&gt; but was: &lt;403&gt;
+	at com.example.integration.BalanceTest.fail(BalanceTest.java:12)
+</failure>
+    <system-out><![CDATA[request sent]]></system-out>
+  </testcase>
+  <testcase name="skip" classname="com.example.integration.BalanceTest" time="0">
+    <skipped message="no database"/>
+  </testcase>
+</testsuite>

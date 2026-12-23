@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "invented values in tests and documents"
+regexes = ['''s3cr3t-''', '''wrong-S3CRET''', '''5f0c8d1b7a3e4926''']

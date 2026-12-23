@@ -1,0 +1,116 @@
+# Security model
+
+**A job runs code with the rights of the user of the node.** Everything else on this page protects the way to that
+point: who can send a job, who can read a result, and that nobody in between can.
+
+## Who trusts whom
+
+| | Trusts | Because |
+|---|---|---|
+| A node | the coordinator, and everybody with the role `user` or `admin` | they decide what runs on it |
+| Who sends a job | the coordinator and the nodes | they get the code, and tell how the job ended |
+| The coordinator | nodes, for the results of their own jobs only | a node could tell a false one |
+| Everybody | the administrators | they decide who gets in |
+
+So people who share a coordinator trust each other. For groups that do not, make separate coordinators with separate
+nodes: there are no walls between projects.
+
+## What a job can reach
+
+What the user of the node can: their files, their keys, the local network, Docker if they can use it. That includes
+the files of Stormo in `~/.stormo`: the token of the node, the secrets of every project and, if the computer is also a
+client, its access. If that access is of an administrator, a job can use it to do all that an administrator can.
+
+To narrow this:
+
+- run the agent as a user of its own, with no other files and no access as a client;
+- on a node that also sends jobs, use an access with the role `user`, not the administrator's;
+- put on a node only the secrets that its jobs need.
+
+Processes that a job leaves behind are ended with it, unless they leave its process group on purpose.
+
+## Docker
+
+Services run in containers, the job itself does not: [why](decisions/no-containers-for-jobs.md). Stormo refuses a
+services file that would [reach your own data or the network](configuration.md#services) by mistake. It is not a
+defence against a bad intention: `privileged`, `devices`, `pid: host` and the like stay possible. Who can use Docker
+can in practice do on that computer what root can, or on a Mac what Docker's virtual machine can: so can every job of
+a node with Docker.
+
+## Roles
+
+| | `viewer` | `user` | `admin` |
+|---|---|---|---|
+| See nodes, jobs, logs, artifacts and metrics of everybody | yes | yes | yes |
+| Send jobs | | yes | yes |
+| Cancel jobs | | its own | all |
+| Add, drain and remove nodes, make and revoke accesses, read the audit log | | | yes |
+
+The token of a node is none of these: with it one can only ask for jobs, get their code and deliver their results. It
+does not open what clients use, and no access opens what nodes use.
+
+Without a token one can ask whether the coordinator is alive (`/healthz`, `/readyz`) and try to join with a code.
+
+## The network
+
+- Every connection is TLS 1.3. There is no option to turn it off.
+- Clients and nodes accept only the key whose fingerprint is in their access string, or, if the coordinator has a
+  certificate of yours, one that the system trusts. Otherwise they send nothing.
+- The coordinator listens on its own computer only, until you give `--listen`. The open port needs no other protection
+  to keep strangers out, but do not put it on the internet without a reason: a VPN or a firewall costs little.
+- Clients and nodes do not use the proxy of the system to reach the coordinator.
+
+## Tokens
+
+- A token is 256 random bits. The coordinator keeps only its hash, except for `local`, which is in `api-token` in its
+  data directory.
+- An access string holds the token. Read it from a file with `-`, as in `stormo connect - < ana.access`: other users
+  of the computer can see the arguments of a command.
+- The string in the `access` file of the coordinator is the administrator's: give it to nobody. Others get
+  [one of their own](operations.md#accesses).
+- Keep files with an access string out of the folders of projects. Stormo refuses to copy those ending in `.access`; one
+  with another name would go with the code.
+- The string for a node holds a code instead, good once and for 15 minutes. The node makes its token itself.
+- Files with a token, key or secret have mode 600, their folders 700, and Stormo refuses to read one that others can.
+- Revoking an access ends its open requests too. After a restore, an access that was revoked after the copy [is valid
+  again](operations.md#restore).
+
+## Secrets
+
+[Secrets](configuration.md#secrets) stay in a file on the node. The coordinator knows their names, not their values.
+In logs, reports and results, Stormo replaces with `***`:
+
+- the values of the secrets that the job asked for;
+- its own tokens and key on that computer;
+- each of them also as written in a URL, in JSON, in XML and, whole, in Base64.
+
+Not hidden:
+
+- other encodings, a part of a value, or a value inside a longer text in Base64;
+- the secrets of other projects, if a job reads their file and prints them;
+- anything in an artifact: files are delivered as they are;
+- the token and key of a coordinator on the same computer that uses another `--data` or `--tls-key`.
+
+This is a help against accidents. Code that wants to send a secret out can.
+
+## What stays, and where
+
+| Where | What | For how long |
+|---|---|---|
+| Client | logs and artifacts of its runs, in `~/.stormo/runs` | 30 days |
+| Coordinator | code, logs, artifacts, history, audit log | [see operations](operations.md#what-is-deleted) |
+| Node | the last copy of each project, with its caches, in `~/.stormo/agent/work` | until you delete it |
+
+None of this is encrypted by Stormo. If the disk can be stolen, encrypt the disk.
+
+The audit log has who did what and when: it never has tokens, secrets or text from the tests.
+
+## Text from the tests
+
+What a test prints can be written to deceive an AI agent. Results show it under a line that calls it data, without
+control characters. The last line, `next:`, is always by Stormo; a name in its command is quoted for the shell.
+
+## The releases
+
+Each release has checksums and an attestation of where it was built: [how to check them](install.md), and [how a
+release is made](decisions/release.md).

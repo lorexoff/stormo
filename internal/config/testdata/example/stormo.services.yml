@@ -1,0 +1,9 @@
+x-stormo:
+  provides:
+    postgres: [DATABASE_URL]
+    redis: [REDIS_URL]
+    minio: [S3_ENDPOINT]
+services:
+  postgres: { image: "postgres:17", ports: ["5432"] }
+  redis: { image: "redis:7", ports: ["6379"] }
+  minio: { image: "minio", ports: ["9000"] }

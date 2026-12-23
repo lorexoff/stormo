@@ -1,0 +1,63 @@
+# The project of the end-to-end tests. Each run of a command that has to be
+# counted appends its pid to a file in $E2E_DIR: the test puts its folder in place
+# of @E2E_DIR@, because a job does not inherit the variables of the agent. Every
+# job is light: the load of the test machine must not hold it back.
+project: example
+jobs:
+  greet:
+    weight: light
+    run: mkdir -p out && cat greeting.txt note.txt > out/result.txt
+    artifacts: [out/*]
+  fail:
+    env: {E2E_DIR: "@E2E_DIR@"}
+    weight: light
+    run: echo $$ >> "$E2E_DIR/fail"; echo the test failed; exit 1
+  # Runs until the test creates $E2E_DIR/release, five minutes at most. The wait
+  # is in a child: stopping a job has to reach what it started, not only its shell.
+  hold:
+    env: {E2E_DIR: "@E2E_DIR@"}
+    weight: light
+    run: |
+      echo $$ >> "$E2E_DIR/hold"
+      (
+        i=0
+        while [ ! -f "$E2E_DIR/release" ]; do
+          [ -d "$E2E_DIR" ] && [ "$i" -lt 3000 ] || exit 9
+          i=$((i + 1))
+          sleep 0.1
+        done
+      ) &
+      wait $!
+  # Exit code 137 reads as a process killed for memory: a fault of the machine.
+  crash:
+    env: {E2E_DIR: "@E2E_DIR@"}
+    weight: light
+    run: echo $$ >> "$E2E_DIR/crash"; exit 137
+  crash-never:
+    env: {E2E_DIR: "@E2E_DIR@"}
+    weight: light
+    retry: never
+    run: echo $$ >> "$E2E_DIR/crash-never"; exit 137
+  suite-clean:
+    weight: light
+    suite: {type: pnpm-packages, filter: [./packages/*]}
+  suite-runner-fails:
+    weight: light
+    env: {RUNNER_EXIT: "1"}
+    suite: {type: pnpm-packages, filter: [./packages/*]}
+  # Only with STORMO_E2E_DOCKER=1.
+  db:
+    weight: light
+    retry: never
+    needs: {services: [postgres]}
+    env:
+      E2E_DIR: "@E2E_DIR@"
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:{{postgres.port}}/postgres
+    run: |
+      echo "$$ $DATABASE_URL" >> "$E2E_DIR/db"
+      i=0
+      while [ ! -f "$E2E_DIR/release" ]; do
+        [ -d "$E2E_DIR" ] && [ "$i" -lt 3000 ] || exit 9
+        i=$((i + 1))
+        sleep 0.1
+      done

@@ -1,0 +1,6 @@
+version: 1
+project: example-python
+jobs:
+  test:
+    needs: { tools: { python: ">=3.9" } }
+    run: python3 -m unittest discover

@@ -1,0 +1,5 @@
+<testsuites>
+  <testsuite name="app.test.js">
+    <testcase classname="app.test.js" name="adds" time="0.001"/>
+  </testsuite>
+</testsuites>

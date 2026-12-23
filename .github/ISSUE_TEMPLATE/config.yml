@@ -1,0 +1,5 @@
+blank_issues_enabled: true # for questions
+contact_links:
+  - name: Security problem
+    url: https://github.com/lorexoff/stormo/security/advisories/new
+    about: Report it in private, never in an issue.

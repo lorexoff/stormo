@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by the test runner of Node 24.12.0 for an after() hook outside every suite; lines of the stack inside Node cut. -->
+<testsuites>
+	<testcase name="a" time="0.000269" classname="test" file="/home/dev/project/test/a.test.js"/>
+	<undefined name="root">
+	<testcase name="/home/dev/project/test/a.test.js" time="0.000065" classname="test" file="/home/dev/project/test/a.test.js" failure="top teardown raises">
+		<failure type="hookFailed" message="top teardown raises">
+[Error [ERR_TEST_FAILURE]: top teardown raises] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'hookFailed',
+  cause: Error: top teardown raises
+      at TestContext.&lt;anonymous> (/home/dev/project/test/a.test.js:3:21)
+}
+		</failure>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 33.673625 -->
+	</undefined>
+</testsuites>

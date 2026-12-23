@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Read by the tests byte for byte.
+**/testdata/** -text
+docs/assets/*.svg linguist-generated -diff

@@ -1,0 +1,19 @@
+name: Proposal
+description: Something that Stormo should do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Stormo does few things on purpose. [Decisions](https://github.com/lorexoff/stormo/blob/main/docs/decisions/README.md) says why.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The situation, not the solution. How do you do it today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How Stormo could help

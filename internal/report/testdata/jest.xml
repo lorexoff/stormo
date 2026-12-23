@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by Jest 30 with jest-junit 17 and addFileAttribute; lines of the stack inside Jest cut. -->
+<testsuites name="jest tests" tests="3" failures="1" errors="0" time="0.086">
+  <testsuite name="group" errors="0" failures="1" skipped="1" timestamp="2026-12-23T09:16:33" time="0.041" tests="3">
+    <testcase classname="group pass" name="group pass" time="0.001" file="test/a.test.js">
+    </testcase>
+    <testcase classname="group fail" name="group fail" time="0.001" file="test/a.test.js">
+      <failure>Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: 200
+Received: 403
+    at Object.toBe (/home/dev/project/test/a.test.js:4:34)
+    at new Promise (&lt;anonymous&gt;)</failure>
+    </testcase>
+    <testcase classname="group skip" name="group skip" time="0" file="test/a.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

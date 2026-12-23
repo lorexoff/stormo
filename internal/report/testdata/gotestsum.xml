@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by gotestsum 1.13.0 with Go 1.27.5. -->
+<testsuites tests="3" failures="1" errors="0" time="0.201500">
+	<testsuite tests="3" failures="1" skipped="1" time="0.202000" name="example.com/example/integration" timestamp="2026-12-23T10:16:26+01:00">
+		<properties>
+			<property name="go.version" value="go1.27.5 darwin/arm64"></property>
+		</properties>
+		<testcase classname="example.com/example/integration" name="TestFail" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestFail&#xA;    a_test.go:9: expected 200, got 403&#xA;--- FAIL: TestFail (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/example/integration" name="TestSkip" time="0.000000">
+			<skipped message="=== RUN   TestSkip&#xA;    a_test.go:12: no database&#xA;--- SKIP: TestSkip (0.00s)&#xA;"></skipped>
+		</testcase>
+		<testcase classname="example.com/example/integration" name="TestPass" time="0.000000"></testcase>
+	</testsuite>
+</testsuites>

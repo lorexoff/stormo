@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by Bun 1.3.11. -->
+<testsuites name="bun test" tests="3" assertions="1" failures="1" skipped="1" time="0.004643">
+  <testsuite name="test/a.test.js" file="test/a.test.js" tests="3" assertions="1" failures="1" skipped="1" time="0" hostname="host">
+    <testsuite name="group" file="test/a.test.js" line="2" tests="3" assertions="1" failures="1" skipped="1" time="0" hostname="host">
+      <testcase name="pass" classname="group" time="0" file="test/a.test.js" line="3" assertions="0" />
+      <testcase name="fail" classname="group" time="0" file="test/a.test.js" line="4" assertions="1">
+        <failure type="AssertionError" />
+      </testcase>
+      <testcase name="skip" classname="group" time="0" file="test/a.test.js" line="5" assertions="0">
+        <skipped />
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

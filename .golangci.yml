@@ -1,0 +1,33 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        # Job log lines: losing one must not fail the job.
+        - fmt.Fprintf
+        # Read side only; code that writes checks Close itself.
+        - (*os.File).Close
+        - (*os.Root).Close
+        - (io.ReadCloser).Close
+  exclusions:
+    rules:
+      # Tests write fixtures in temporary directories with ordinary permissions,
+      # and a fixture that fails to write makes the test fail anyway.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+run:
+  build-tags:
+    - docker # lint the integration test too; linting does not start Docker

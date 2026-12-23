@@ -1,0 +1,27 @@
+project: example
+setup: pnpm install --frozen-lockfile
+jobs:
+  test:
+    setup: pnpm db:migrate
+    timeout: 30m
+    needs: { os: [linux, macos], services: [postgres, redis, minio] }
+    env:
+      TZ: UTC
+      DATABASE_URL: "postgres://app:x@localhost:{{postgres.port}}/example"
+      REDIS_URL: "redis://localhost:{{redis.port}}"
+      S3_ENDPOINT: "http://localhost:{{minio.port}}"
+    suite:
+      type: pnpm-packages
+      filter: ["./libs/**", "./apps/*", "./apps/frontend/web", "./tools/*"]
+      no_tests: [libs/shared/fixtures]
+      require_executed: ["**/test/integration/**"]
+    cache_dirs: [node_modules]
+    artifacts: [reports/**]
+  lint:
+    run: pnpm exec biome ci .
+    weight: light
+    needs: { os: [linux, macos] }
+  install-app:
+    run: flutter run
+    retry: never
+    needs: { location: local }

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by Mocha 11 with mocha-junit-reporter 2.2.1 and includePending. -->
+<testsuites name="Mocha Tests" time="0.002" tests="3" failures="1" skipped="1">
+  <testsuite name="Root Suite" timestamp="2026-12-23T09:16:36" tests="0" time="0.000" failures="0">
+  </testsuite>
+  <testsuite name="group" timestamp="2026-12-23T09:16:36" tests="3" file="/home/dev/project/test/a.spec.js" time="0.002" failures="1" skipped="1">
+    <testcase name="group pass" time="0.000" classname="pass">
+    </testcase>
+    <testcase name="group fail" time="0.000" classname="fail">
+      <failure message="Expected values to be strictly equal:
+
+403 !== 200
+" type="AssertionError"><![CDATA[AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+403 !== 200
+
+    at Context.<anonymous> (test/a.spec.js:4:29)
+
+      + expected - actual
+
+      -403
+      +200
+      ]]></failure>
+    </testcase>
+    <testcase name="group skip" time="0.000" classname="skip">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,7 @@
+Battery Power:
+ sleep                1
+AC Power:
+ standby              0
+ powernap             0
+ sleep                0
+ disksleep            0

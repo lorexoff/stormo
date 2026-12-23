@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Written by Vitest 5.1.0 with Node 24.12.0. -->
+<testsuites name="vitest tests" tests="3" failures="1" errors="0" time="0.003302916">
+    <testsuite name="test/a.test.js" timestamp="2026-12-23T09:16:52.915Z" hostname="host" tests="3" failures="1" errors="0" skipped="1" time="0.003302916">
+        <testcase classname="test/a.test.js" name="group &gt; pass" time="0.000506334">
+        </testcase>
+        <testcase classname="test/a.test.js" name="group &gt; fail" time="0.002263291">
+            <failure message="expected 403 to be 200 // Object.is equality" type="AssertionError">
+AssertionError: expected 403 to be 200 // Object.is equality
+
+- Expected
++ Received
+
+- 200
++ 403
+
+ ❯ test/a.test.js:4:34
+            </failure>
+        </testcase>
+        <testcase classname="test/a.test.js" name="group &gt; skip" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

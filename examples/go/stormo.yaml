@@ -1,0 +1,6 @@
+version: 1
+project: example-go
+jobs:
+  test:
+    needs: { tools: { go: ">=1.22" } }
+    run: go test ./...

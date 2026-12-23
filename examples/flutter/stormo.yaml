@@ -1,0 +1,9 @@
+version: 1
+project: example-flutter
+# Kept from one job to the next, so that "flutter pub get" and the build have less to do.
+cache_dirs: [.dart_tool, build]
+jobs:
+  test:
+    setup: flutter pub get
+    needs: { tools: { flutter: "*" } }
+    run: flutter test

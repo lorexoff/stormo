@@ -1,0 +1,35 @@
+name: Problem
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste tokens, access strings or secrets. A security problem is reported [in private](https://github.com/lorexoff/stormo/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what you expected and what you got, with the exit code.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: stormo.yaml
+      description: Only the job concerned, if there is one.
+      render: yaml
+  - type: textarea
+    id: version
+    attributes:
+      label: Output of stormo version --json
+      description: On each computer involved.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of stormo doctor
+      description: It shows the address of the coordinator and the names of accesses and missing secrets. Look before you paste it.
+      render: text

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by pytest, junit_family=xunit1, with Python 3.12.10. -->
+<testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="3" time="0.014" timestamp="2026-12-23T10:16:50.205844+01:00" hostname="host"><testcase classname="tests.test_a" name="test_fail" file="tests/test_a.py" line="1" time="0.000"><failure message="assert 403 == 200">def test_fail():
+&gt;       assert 403 == 200
+E       assert 403 == 200
+
+tests/test_a.py:3: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_pass" file="tests/test_a.py" line="3" time="0.000" /><testcase classname="tests.test_a" name="test_skip" file="tests/test_a.py" line="5" time="0.000"><skipped type="pytest.skip" message="no database">/home/dev/project/tests/test_a.py:7: no database</skipped></testcase></testsuite></testsuites>
