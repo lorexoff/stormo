@@ -21,11 +21,7 @@ defaults:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,10 +36,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
         part: [cli, e2e, rest, sim]
+        # One job each: GitHub has few of these, and a job that waits too long for
+        # one is cancelled.
+        include:
+          - { os: macos-15, part: all }
+          - { os: macos-15-intel, part: all }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +64,7 @@ jobs:
             make test-race PKGS="$packages"
             ;;
           sim) make test-sim ;;
+          all) make check test ;;
           esac
 
   docker:

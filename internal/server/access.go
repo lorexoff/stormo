@@ -67,6 +67,15 @@ func (c *Core) hold(ctx context.Context, key string, of int) (leave func(), err 
 	c.mu.Unlock()
 	select {
 	case places <- struct{}{}:
+		// It can come from a request that ended with the access of this one too, which
+		// is told a moment later: who ends them holds the lock until all know.
+		c.mu.Lock()
+		err := ctx.Err()
+		c.mu.Unlock()
+		if err != nil {
+			<-places
+			return nil, err
+		}
 		return func() { <-places }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()

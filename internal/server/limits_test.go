@@ -486,3 +486,36 @@ func TestRevokedInTheDatabaseFirst(t *testing.T) {
 		t.Error("the access was added")
 	}
 }
+
+// A place can come from a request that ends because the access was revoked: whoever
+// waits for it then has the same access, and must not go on with it.
+func TestPlaceOfARevokedAccessIsNotTaken(t *testing.T) {
+	e := newEnv(t)
+	ctx, revoke := context.WithCancel(t.Context())
+	first, err := e.c.hold(ctx, "k", 1)
+	e.must(err)
+	got := make(chan error, 1)
+	go func() {
+		leave, err := e.c.hold(ctx, "k", 1)
+		if err == nil {
+			leave()
+		}
+		got <- err
+	}()
+	// As RevokeAccess does: it ends one request after the other, with the lock.
+	e.c.mu.Lock()
+	places := e.c.manifests["k"]
+	first()
+	for deadline := time.Now().Add(5 * time.Second); len(places) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond) // until the second one has the place
+	}
+	time.Sleep(20 * time.Millisecond)
+	revoke()
+	e.c.mu.Unlock()
+	if err := <-got; !errors.Is(err, context.Canceled) {
+		t.Errorf("went on: %v", err)
+	}
+	if len(places) != 0 {
+		t.Error("the place was not given back")
+	}
+}
