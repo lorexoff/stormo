@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,16 +73,19 @@ type world struct {
 	nodes    []*node
 	jobs     []*job
 	leases   map[string]*lease
-	polling  *node // the node asking for work in the current call
+	polling  *node          // the node asking for work in the current call
+	order    []string       // people, and their folders, as they came in or were served since the coordinator started
+	passed   map[string]int // person -> times in a row that a node took the job of another instead
 
 	loss     float64 // calls of which the request or the answer is lost
 	diligent float64 // heartbeats sent when they are due
 	prompt   float64 // events followed at once by a Dispatch
 	settling bool    // no more faults
 
-	calls   int // that may have changed a job
-	written int // jumps when the coordinator last wrote, and so noticed them
-	stats   map[string]int
+	calls    int // that may have changed a job
+	restarts int // of the coordinator
+	written  int // jumps when the coordinator last wrote, and so noticed them
+	stats    map[string]int
 
 	mu    sync.Mutex // guards what follows: run reads it when a call hangs
 	step  int
@@ -117,6 +121,7 @@ type node struct {
 
 type job struct {
 	id     string
+	who    string // the access that sent it
 	req    api.SubmitRequest
 	view   api.JobView
 	seen   int // world.calls when it was read
@@ -142,6 +147,7 @@ type lease struct {
 	state    model.AttemptState
 
 	since     mark // assigned
+	restarts  int  // of the coordinator before it was assigned
 	confirmed *mark
 	number    int
 	renewed   mark
@@ -152,6 +158,21 @@ type lease struct {
 	stuck    bool
 	outcome  *model.Outcome // one per lease: a node does not change its mind
 	accepted bool
+}
+
+// recorded is what the coordinator has to keep of the result of the lease: a
+// success that its own numbers do not show is a fault of the node.
+func (l *lease) recorded() model.Outcome {
+	o := *l.outcome
+	t := o.Tests
+	if o.Success && (o.ExitCode != 0 || l.job.req.Spec.Suite != nil && (t == nil || t.Executed == 0 || t.Failed > 0)) {
+		o.Success, o.Cause, o.ExitCode, o.Stage = false, model.CauseTool, 2, "verify"
+		o.Reason = "node " + l.node.id + " reported a success that its tests do not show"
+		if l.outcome.ExitCode != 0 {
+			o.Reason = "node " + l.node.id + " reported a success with exit code " + strconv.Itoa(l.outcome.ExitCode)
+		}
+	}
+	return o
 }
 
 type violation string
@@ -215,7 +236,7 @@ func (w *world) lateLease(from mark, limit time.Duration) bool {
 func newWorld(seed uint64, dir string) *world {
 	w := &world{
 		rng: rand.New(rand.NewPCG(seed, 0)), dir: dir, now: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
-		leases: map[string]*lease{}, stats: map[string]int{},
+		leases: map[string]*lease{}, stats: map[string]int{}, passed: map[string]int{},
 	}
 	w.loss = pick(w, []float64{0, 0.05, 0.2})
 	w.diligent = pick(w, []float64{1, 1, 0.9, 0.5})
@@ -241,8 +262,9 @@ func (w *world) start() {
 		if w.chance(0.7) {
 			n.info.Tools["docker"], n.info.DockerRunning = "29.1.0", true
 		}
+		n.info.Limits.Only = pick(w, [][]string{nil, nil, nil, nil, nil, nil, {"ana"}, {"bob"}, {"ana.agent"}, {"ana", "bob"}, {"ana", "bob"}})
 		w.nodes = append(w.nodes, n)
-		w.note("%s is %v, docker %v, silent %v", n.id, n.info.OS, n.info.DockerRunning, n.silent)
+		w.note("%s is %v, docker %v, silent %v, only for %v", n.id, n.info.OS, n.info.DockerRunning, n.silent, n.info.Limits.Only)
 		if w.chance(0.9) {
 			w.enroll(n)
 			w.beat(n, n.held(), arrives)
@@ -323,8 +345,10 @@ func (w *world) restart(down time.Duration) {
 		before = append(before, w.view(j))
 	}
 	w.must(w.core.Close())
+	w.order, w.passed = nil, map[string]int{} // kept in memory
 	w.jump(down)
 	w.open()
+	w.restarts++
 	for i, j := range w.jobs {
 		was, v := before[i], w.view(j)
 		v.Job.WaitReason, was.Job.WaitReason = "", "" // kept in memory
@@ -392,17 +416,20 @@ func (w *world) drain(n *node, drained bool) {
 	w.note("%s drained: %v", n.id, drained)
 }
 
-func (w *world) submit(r api.SubmitRequest) {
+func (w *world) submit(who string, r api.SubmitRequest) {
 	i := slices.IndexFunc(w.jobs, func(j *job) bool {
+		if j.who != who {
+			return false
+		}
 		if r.IdempotencyKey != "" {
 			return j.req.IdempotencyKey == r.IdempotencyKey && w.now.Sub(j.view.Job.Created) < 24*time.Hour
 		}
 		return j.req.Name == r.Name && !j.ended
 	})
-	possible := slices.ContainsFunc(w.nodes, func(n *node) bool { return compatible(r, n) })
+	possible := slices.ContainsFunc(w.nodes, func(n *node) bool { return compatible(who, r, n) })
 	w.calls++
-	res, err := w.core.Submit(context.Background(), "api", r)
-	w.note("submit %s (%s, retry %q, os %v, services %v, node %q, timeout %v): job %q, existed %v, %v", r.Name, r.Spec.Weight,
+	res, err := w.core.Submit(context.Background(), who, r)
+	w.note("submit %s by %s from %s (%s, retry %q, os %v, services %v, node %q, timeout %v): job %q, existed %v, %v", r.Name, who, r.Source, r.Spec.Weight,
 		r.Spec.Retry, r.Spec.Needs.OS, r.Spec.Needs.Services, r.ForcedNode, r.Spec.Timeout, res.ID, res.Existed, err)
 	var refusal *server.Refusal
 	switch {
@@ -426,7 +453,7 @@ func (w *world) submit(r api.SubmitRequest) {
 			w.fail("a new submission gave the old job %s", res.ID)
 		}
 		w.wrote()
-		j := &job{id: res.ID, req: r, waitFrom: w.awake, failed: map[*node]mark{}}
+		j := &job{id: res.ID, who: who, req: r, waitFrom: w.awake, failed: map[*node]mark{}}
 		w.jobs = append(w.jobs, j)
 		w.look(false, j)
 	}
@@ -462,15 +489,33 @@ func (w *world) schedule(call func() error) {
 			before = append(before, n)
 		}
 	}
+	var open, offered []*job
+	for _, j := range w.jobs {
+		if !j.ended {
+			open = append(open, j)
+		}
+		if w.has(j, model.AttemptAssigned) {
+			offered = append(offered, j)
+		}
+	}
 	w.calls++
 	w.must(call())
 	w.look(true, w.jobs...)
+	for _, j := range open { // those that the pass saw, the oldest first
+		if now := w.has(j, model.AttemptAssigned); waiting(j) && !now || now && !slices.Contains(offered, j) || j.view.Job.State == model.JobNoNode {
+			for _, who := range []string{person(j.who), j.folder()} {
+				if !slices.Contains(w.order, who) {
+					w.order = append(w.order, who)
+				}
+			}
+		}
+	}
 	for _, j := range w.jobs {
 		if j.ended || !waiting(j) || w.has(j, model.AttemptAssigned) {
 			continue
 		}
 		for _, n := range w.nodes {
-			if !compatible(j.req, n) || !w.reachable(n) {
+			if !compatible(j.who, j.req, n) || !w.reachable(n) {
 				continue
 			}
 			j.available = w.awake
@@ -501,10 +546,11 @@ func (w *world) poll(n *node, f fate) *lease {
 		w.note("%s poll: %s", n.id, f)
 		return nil
 	}
-	var could []string
+	var could []*job
+	var names []string
 	for _, j := range w.jobs {
 		if w.canTake(n, j) {
-			could = append(could, j.id)
+			could, names = append(could, j), append(names, j.id)
 		}
 	}
 	known := len(w.leases)
@@ -522,7 +568,7 @@ func (w *world) poll(n *node, f fate) *lease {
 			w.fail("%s was assigned a job without being told", n.id)
 		}
 		if len(could) > 0 {
-			w.fail("node %s got nothing although it can run job %v", n.id, could)
+			w.fail("node %s got nothing although it can run job %v", n.id, names)
 		}
 		return nil
 	}
@@ -539,6 +585,7 @@ func (w *world) poll(n *node, f fate) *lease {
 	if m, ok := l.job.failed[n]; ok && w.awake-m.at < failedNodeDelay {
 		w.count("back on a failed node within 30 s awake, after a sleep or stop")
 	}
+	w.checkTurn(n, l.job, could)
 	if f == arrives && !n.silent {
 		n.offers = append(n.offers, l)
 	}
@@ -674,12 +721,21 @@ func (w *world) deliver(l *lease, f fate) {
 	case running:
 		l.accepted, j.last = true, l
 		w.count("result accepted from " + string(was))
+		if l.outcome.Success && !l.recorded().Success {
+			w.count("unproved success")
+			if w.restarts > l.restarts {
+				w.count("unproved success after a restart")
+			}
+		}
 		if was == model.AttemptSuspect && w.has(j, model.AttemptAssigned) {
 			w.count("result from suspect with another assigned")
 		}
 	case repeated:
 		unchanged(err)
 		w.count("result repeated")
+		if l.outcome.Success && !l.recorded().Success {
+			w.count("unproved success repeated")
+		}
 	default:
 		unchanged(err)
 		w.count("result refused")
@@ -689,7 +745,7 @@ func (w *world) deliver(l *lease, f fate) {
 	}
 	w.look(false, j)
 	if running {
-		cause := l.outcome.Cause
+		cause := l.recorded().Cause
 		want, again := model.JobQueued, j.retries()
 		switch cause {
 		case model.CauseNone:
@@ -794,11 +850,99 @@ func live(s model.AttemptState) bool {
 // compatible reports whether the node, as the coordinator knows it, could ever
 // run the job. What a node offers before its first heartbeat is not known, so
 // until then it could.
-func compatible(r api.SubmitRequest, n *node) bool {
+func compatible(who string, r api.SubmitRequest, n *node) bool {
 	needs := r.Spec.Needs
 	_, docker := n.reported.Tools["docker"]
-	return n.registered && (r.ForcedNode == "" || r.ForcedNode == n.id) && (n.beaten == nil ||
+	return n.registered && (r.ForcedNode == "" || r.ForcedNode == n.id) && (n.beaten == nil || !n.refuses(who) &&
 		(len(needs.OS) == 0 || slices.Equal(needs.OS, n.reported.OS)) && (len(needs.Services) == 0 || docker))
+}
+
+// refuses reports whether the list of the node, as the coordinator knows it, has
+// neither this access nor the one it belongs to.
+func (n *node) refuses(who string) bool {
+	only := n.reported.Limits.Only
+	return len(only) > 0 && !slices.Contains(only, who) && !slices.Contains(only, person(who))
+}
+
+// person is who an access of the simulation belongs to.
+func person(who string) string {
+	return map[string]string{"ana": "ana", "ana.agent": "ana", "bob": "bob"}[who]
+}
+
+func (j *job) folder() string { return person(j.who) + j.req.Source }
+
+// turn returns the place of a person or a folder in the record: who was served
+// last is the last one.
+func (w *world) turn(who string) int {
+	for i, o := range slices.Backward(w.order) {
+		if o == who {
+			return i
+		}
+	}
+	panic("no turn for " + who)
+}
+
+// narrow reports whether at most one node for everybody could ever run the job.
+func (w *world) narrow(j *job) bool {
+	common, needs := 0, j.req
+	needs.ForcedNode = "" // to ask for a node changes nothing
+	for _, n := range w.nodes {
+		if len(n.reported.Limits.Only) == 0 && compatible(j.who, needs, n) {
+			common++
+		}
+	}
+	return common < 2
+}
+
+// checkTurn checks that the job of a new assignment was to go first, by the record
+// of the earlier ones, among those that the node could take, and records it.
+func (w *world) checkTurn(n *node, got *job, could []*job) {
+	who := person(got.who)
+	older := func(j *job) bool { return slices.Index(w.jobs, j) < slices.Index(w.jobs, got) }
+	waited := false // the other person
+	for _, j := range could {
+		if j == got {
+			continue
+		}
+		if person(j.who) != who {
+			waited = true
+			if w.turn(person(j.who)) < w.turn(who) {
+				w.fail("%s got job %s of %s, but it was the turn of %s with job %s", n.id, got.id, got.who, j.who, j.id)
+			}
+			if older(j) {
+				w.count("turn of another person before an older job")
+			}
+			continue
+		}
+		switch first, second := w.narrow(j), w.narrow(got); {
+		case first && !second:
+			w.fail("%s got job %s before job %s, which few nodes can run", n.id, got.id, j.id)
+		case second && !first:
+			w.count("narrow job before others")
+		case w.turn(j.folder()) < w.turn(got.folder()):
+			w.fail("%s got job %s from %s, but it was the turn of %s with job %s", n.id, got.id, got.req.Source, j.req.Source, j.id)
+		case j.folder() == got.folder() && older(j):
+			w.fail("%s got job %s before job %s, which is older", n.id, got.id, j.id)
+		case older(j):
+			w.count("turn of another folder before an older job")
+		}
+	}
+	other := map[string]string{"ana": "bob", "bob": "ana"}[who]
+	if only := n.reported.Limits.Only; len(only) == 0 || slices.Contains(only, other) {
+		w.order = append(w.order, who)
+		w.passed[who] = 0
+		if waited {
+			if w.passed[other]++; w.passed[other] > 1 {
+				w.fail("%s was passed over %d times in a row, now for job %s", other, w.passed[other], got.id)
+			}
+		}
+		if len(only) > 0 {
+			w.count("assignment on a node of two people")
+		}
+	} else {
+		w.count("assignment on a node of one person")
+	}
+	w.order = append(w.order, got.folder())
 }
 
 // online reports whether the coordinator must consider the node online. After a
@@ -819,7 +963,9 @@ func (w *world) unfit(n *node, j *job, heavy, light int) string {
 		return "is not online"
 	case n.drained:
 		return "is drained"
-	case !compatible(j.req, n):
+	case n.refuses(j.who):
+		return fmt.Sprintf("takes only the jobs of %v, not of %s", n.reported.Limits.Only, j.who)
+	case !compatible(j.who, j.req, n):
 		return "cannot run it"
 	case n.reported.DiskFree < minDisk:
 		return "has a full disk"
@@ -867,12 +1013,19 @@ func (w *world) look(dispatched bool, about ...*job) {
 			continue
 		}
 		for _, n := range w.nodes {
-			if concerned := n.registered && (j.req.ForcedNode == "" || j.req.ForcedNode == n.id); concerned != strings.Contains(j.view.Job.WaitReason, n.id+": ") {
+			if concerned := n.registered && (j.req.ForcedNode == "" || j.req.ForcedNode == n.id) && !n.refuses(j.who); concerned != strings.Contains(j.view.Job.WaitReason, n.id+": ") {
 				w.fail("job %s waits for %q, which is wrong about %s", j.id, j.view.Job.WaitReason, n.id)
 			}
 		}
 		if j.view.Job.WaitReason == "" {
 			w.fail("job %s waits without a reason", j.id)
+		}
+		// Named only by a refusal, which has to wait while an attempt is live or the
+		// clock has jumped.
+		possible := slices.ContainsFunc(w.nodes, func(n *node) bool { return compatible(j.who, j.req, n) })
+		others := j.req.ForcedNode == "" && slices.ContainsFunc(w.nodes, func(n *node) bool { return n.registered && n.refuses(j.who) })
+		if named := strings.Contains(j.view.Job.WaitReason, "only for others: "); named != (others && !possible) {
+			w.fail("job %s waits for %q, and names nodes for others: %v", j.id, j.view.Job.WaitReason, named)
 		}
 	}
 }
@@ -983,7 +1136,7 @@ func (w *world) follow(j *job, a model.Attempt) {
 			w.fail("job %s: new attempt %s on %s, which did not ask", j.id, a.State, a.NodeID)
 		}
 		l = &lease{id: a.Lease, name: fmt.Sprintf("L%d", len(w.leases)+1), job: j, node: w.polling,
-			enrolled: w.polling.enrolled, state: a.State, since: w.mark()}
+			enrolled: w.polling.enrolled, state: a.State, since: w.mark(), restarts: w.restarts}
 		w.leases[a.Lease] = l
 	}
 	was := l.state
@@ -1027,7 +1180,7 @@ func (w *world) follow(j *job, a model.Attempt) {
 	case "started-done", "suspect-done":
 		switch {
 		case l.accepted:
-			ok = a.Cause == l.outcome.Cause
+			ok = a.Cause == l.recorded().Cause
 		case a.Cause == model.CauseDeadline:
 			ok = w.awake-l.confirmed.at >= j.deadline()
 			w.count("closed: deadline")
@@ -1081,7 +1234,7 @@ func (w *world) overdue(j *job, l *lease) {
 func (w *world) justify(j *job, was model.Job) {
 	is := j.view.Job
 	w.note("job %s is %s (%s, %q)", j.id, is.State, is.Outcome.Cause, is.Outcome.Reason)
-	delivered := j.last != nil && reflect.DeepEqual(is.Outcome, *j.last.outcome)
+	delivered := j.last != nil && reflect.DeepEqual(is.Outcome, j.last.recorded())
 	repeated := 0 // attempts that ended with this cause
 	for _, a := range j.view.Attempts {
 		if a.Cause == is.Outcome.Cause && a.Number > 0 {
@@ -1112,8 +1265,8 @@ func (w *world) justify(j *job, was model.Job) {
 	case model.JobNoNode:
 		possible, reachable := false, false
 		for _, n := range w.nodes {
-			possible = possible || compatible(j.req, n)
-			reachable = reachable || compatible(j.req, n) && w.reachable(n)
+			possible = possible || compatible(j.who, j.req, n)
+			reachable = reachable || compatible(j.who, j.req, n) && w.reachable(n)
 		}
 		waited := w.awake - j.waitFrom
 		switch {

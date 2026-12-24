@@ -48,6 +48,8 @@ options.
 - Ubuntu gets half of the memory of the computer. `stormo status` shows what the node offers.
 - Keep projects and the home of Stormo in Ubuntu's own disk, where they are by default, not under `/mnt/c`.
 - `/tmp` in Ubuntu is emptied when it starts.
+- A job can reach the Windows disk. If others send jobs to this computer, [close
+  it](office.md#what-it-does-not-protect-from).
 
 Tried with Windows 11 Home and Pro, WSL 2.7 and 3.0, Ubuntu 26.04, on two laptops with Intel processors: a restart of
 Windows, `wsl --shutdown`, a node killed in the middle of a job, and a service with Docker.

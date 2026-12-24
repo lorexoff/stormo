@@ -379,7 +379,7 @@ func TestDownloadsGiveUp(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/poll") && !assigned:
 			assigned = true
-			_ = json.NewEncoder(w).Encode(api.Assignment{Lease: testLease, Job: model.Job{ID: "7", Project: "example"}})
+			_ = json.NewEncoder(w).Encode(api.Assignment{Lease: testLease, Job: model.Job{ID: "7", Project: "example", Submitter: "test"}})
 		case strings.Contains(r.URL.Path, "/snapshots/"):
 			if began.IsZero() {
 				began = time.Now()

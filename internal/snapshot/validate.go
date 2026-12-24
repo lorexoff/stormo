@@ -23,6 +23,10 @@ func ValidHash(s string) bool {
 	return true
 }
 
+// maxPath is what the systems take. Whoever reads a manifest entry by entry holds
+// no more than this of a stranger's text.
+const maxPath = 4096
+
 // Validate rejects a manifest that cannot be safely stored or written out:
 // it comes from a client and is trusted in nothing.
 func (m Manifest) Validate() error {
@@ -32,6 +36,9 @@ func (m Manifest) Validate() error {
 		// JSON would silently rewrite the bytes, changing the path and the ID.
 		if !utf8.ValidString(e.Path) || !utf8.ValidString(e.Link) {
 			return fmt.Errorf("manifest path not UTF-8: %q", e.Path)
+		}
+		if len(e.Path) > maxPath || len(e.Link) > maxPath || len(e.SHA256) > hex.EncodedLen(sha256.Size) {
+			return fmt.Errorf("manifest entry too long: %.100q", e.Path)
 		}
 		if e.Size < 0 {
 			return fmt.Errorf("manifest size negative: %s", e.Path)

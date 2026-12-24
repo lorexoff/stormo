@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/platform"
+	"github.com/lorexoff/stormo/internal/sched"
 	"github.com/lorexoff/stormo/internal/snapshot"
 )
 
@@ -68,15 +70,18 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"run": {"run <job> [--failed] [--fresh] [--node NAME] [--detach | --follow] [--allow-local-services]\n" +
+		"run": {"run <job>... [--failed] [--fresh] [--node NAME] [--detach | --follow] [--allow-local-services]\n" +
 			"           [--wait-limit DURATION] [--max-output BYTES] [--json]",
 			"Run a job of stormo.yaml on the current code, uncommitted changes included, and wait for it.\n" +
 				"--failed repeats only the tests that failed in the last run from this folder: a success is then partial, not one\n" +
 				"of the job. With a junit suite it needs suite.rerun in stormo.yaml.\n" +
-				"--detach returns as soon as the job is queued, with exit code 5.\n\n" + aboutWait,
+				"--detach returns as soon as the job is queued, with exit code 5.\n" +
+				"Several jobs run on the same copy of the code and give one result, a success only if each of them is one: the parts\n" +
+				"of a big suite, say. They never run on this machine. --failed, --follow and --allow-local-services take one job.\n\n" + aboutWait,
 			"stormo run test --follow", (*App).run},
-		"wait": {"wait <id> [--wait-limit DURATION] [--max-output BYTES] [--json]",
-			"Wait for a job and show its result.\n\n" + aboutWait, "stormo wait 12", (*App).wait},
+		"wait": {"wait <id>... [--wait-limit DURATION] [--max-output BYTES] [--json]",
+			"Wait for a job and show its result, or for several that ran on the same code and show one result.\n\n" + aboutWait,
+			"stormo wait 12", (*App).wait},
 		"attach": {"attach <id> [--wait-limit DURATION] [--max-output BYTES] [--json]",
 			"Wait for a job while printing its log.\n\n" + aboutWait, "stormo attach 12", (*App).wait},
 		"results": {"results <id> [--check] [--wait-limit DURATION] [--max-output BYTES] [--json]",
@@ -85,8 +90,10 @@ func init() {
 				"those it ran with; else with 1, the reason and the command to run.\n" +
 				"The log and the artifacts are fetched until --wait-limit; the same command goes on with what is missing.\n\n" + aboutOutput,
 			"stormo results 12 --check", (*App).results},
-		"cancel": {"cancel <id>", "Cancel a job.", "stormo cancel 12", (*App).cancel},
-		"jobs":   {"jobs", "List the jobs of this project.", "stormo jobs", (*App).jobs},
+		"cancel": {"cancel <id>...",
+			"Cancel jobs: those of your access, of the accesses whose name starts with yours and a dot, and any as an admin.",
+			"stormo cancel 12 13", (*App).cancel},
+		"jobs": {"jobs", "List the jobs of this project.", "stormo jobs", (*App).jobs},
 		"init": {"init [--write] [--agent claude|codex|cursor] [--hook]",
 			"Propose a stormo.yaml for this project, or with --agent short instructions for an AI agent. --hook adds to\n" +
 				"Claude Code a hook that sends test commands to stormo. It shows the change and writes it after a yes on a\n" +
@@ -96,9 +103,11 @@ func init() {
 			"stormo hook claude < event.json", (*App).hook},
 		"validate": {"validate", "Check stormo.yaml.", "stormo validate", (*App).validate},
 		"status":   {"status [--brief] [--json]", "Show the nodes and the unfinished jobs.", "stormo status --brief", (*App).status},
-		"node enroll": {"node enroll <name> [--replace] [--out FILE]",
+		"node enroll": {"node enroll <name> [--only NAMES | --common] [--replace] [--out FILE]",
 			"Print an access string with which a machine joins as a node, or write it to a private file. It works once and\n" +
-				"for 15 minutes. --replace lets it take the place of an existing node, which works until then.",
+				"for 15 minutes. --replace lets it take the place of an existing node, which works until then.\n" +
+				"With --only ana,bob the node takes only the jobs of these people, with --common those of everybody. One of the\n" +
+				"two is needed once more than one person can send jobs; with --replace the list of the present node stays.",
 			"stormo node enroll n1 --out n1.access", (*App).enroll},
 		"node drain":  {"node drain <name>", "Give a node no new jobs.", "stormo node drain n1", (*App).node},
 		"node resume": {"node resume <name>", "Give a drained node jobs again.", "stormo node resume n1", (*App).node},
@@ -108,13 +117,14 @@ func init() {
 		"token create": {"token create <name> --role admin|user|viewer [--expires DURATION] [--out FILE] [--data DIR]",
 			"Print an access string with which a person or a machine uses the coordinator, or write it to a private file. It is\n" +
 				"not shown again. A viewer reads the state, the jobs, their logs and artifacts; a user also runs jobs and cancels\n" +
-				"its own; an admin can do everything. --expires takes a duration such as 90d. A name is never given twice.\n\n" +
+				"its own, those of ana.agent being ana's too; an admin can do everything. --expires takes a duration such as 90d.\n" +
+				"A name is never given twice.\n\n" +
 				aboutRecovery,
 			"stormo token create ana --role user --expires 90d --out ana.access", (*App).tokenCreate},
 		"token list": {"token list [--json]", "List the accesses, with their role, expiry and last use.", "stormo token list", (*App).tokenList},
 		"token revoke": {"token revoke <name>",
-			"End an access for good, its open requests included. Its jobs go on. The last valid admin cannot be revoked. With an\n" +
-				"admin go the invitations of \"stormo node enroll\" that nobody has used.\n\n" + aboutRecovery,
+			"End an access for good, its open requests included, and cancel its unfinished jobs. The last valid admin cannot be\n" +
+				"revoked. With an admin go the invitations of \"stormo node enroll\" that nobody has used.\n\n" + aboutRecovery,
 			"stormo token revoke ana", (*App).tokenRevoke},
 		"audit": {"audit [--since DURATION] [--until TIME] [--json]",
 			"Show who did what with jobs, nodes and accesses, and how it ended, in the last 24h or in --since. Only for admins.\n" +
@@ -148,7 +158,7 @@ func init() {
 				"--tls-cert is never in it. To restore, see docs/operations.md.",
 			"stormo server backup stormo-backup.tar --with-files", (*App).serverBackup},
 		"agent": {"agent [--join <access string | ->] [--max-jobs N] [--path-extra DIRS] [--min-free-disk GiB] [--max-load N]\n" +
-			"      [--min-free-memory PERCENT] [--power ignore|warn|require]",
+			"      [--min-free-memory PERCENT] [--power ignore|warn|require] [--only NAMES]",
 			"Run jobs on this machine for a coordinator. The first time, --join takes a string of\n" +
 				"\"stormo node enroll\". With - it is read from standard input: prefer that, because other users of this\n" +
 				"machine can see the arguments of a command.\n" +
@@ -157,13 +167,24 @@ func init() {
 				"The node gets no job with less than --min-free-disk free (10), and no heavy one with a load per CPU of\n" +
 				"--max-load or more (1.5; 1000 for no limit) or less than --min-free-memory percent of its RAM available (15).\n" +
 				"--power says what running on battery does: warn (shown by status and doctor, the default), ignore, or require\n" +
-				"(no job until on mains power; the running ones go on).",
+				"(no job until on mains power; the running ones go on).\n" +
+				"--only ana,bob, with --join, takes only the jobs of these people: for a computer that others must not use. It wins\n" +
+				"over the access string; \"stormo agent only\" shows and changes it later. Joining again never opens a computer.",
 			"stormo agent --join - < n1.access", (*App).agent},
-		"service": {"service install|uninstall server|agent [-- ARGUMENTS] | service status",
+		"agent only": {"agent only [NAMES | --common]",
+			"Show whose jobs this computer takes as a node, or change it: only those of some people, or with --common those of\n" +
+				"everybody. ana stands for the accesses ana, ana.agent and so on. It is the line \"only\" of agent/config.yaml, in\n" +
+				"~/.stormo; a running agent reads it again within a minute, and the jobs that run go on.\n" +
+				"When the list lets in somebody new, within a minute the node stops getting jobs. When \"stormo status\" says\n" +
+				"draining, an administrator runs \"stormo node resume\": before that it does nothing.",
+			"stormo agent only ana,bob", (*App).agentOnly},
+		"service": {"service install server|agent [-- ARGUMENTS] | service restart|uninstall server|agent | service status",
 			"Make the coordinator or the agent start by itself, for your user. What follows -- is passed to it.\n" +
 				"Its file gets what a job inherits from your login shell (PATH, HOME, LANG, JAVA_HOME, DOCKER_HOST, the\n" +
 				"proxies without a password, and the like) and STORMO_HOME.\n" +
-				"The agent must have joined before: a service never gets an access string.",
+				"The agent must have joined before: a service never gets an access string.\n" +
+				"restart starts the service again with the file it has, and so with its options: after an update of the\n" +
+				"program, say. Like install, it stops the running one first, and an agent ends its jobs: do it when none runs.",
 			"stormo service install agent -- --max-jobs 2", (*App).service},
 		"doctor": {"doctor [--json]",
 			"Check this machine, as a client, as a node or both: one line for each check, with what solves it. Nothing is\n" +
@@ -182,21 +203,22 @@ const (
 	aboutRecovery = "When no admin access works: on the coordinator's machine, as the user that runs it, --data makes one in its data\n" +
 		"directory without asking it, whether \"stormo server\" is running or not:\n" +
 		"  stormo token create <new name> --role admin --data ~/.stormo/server"
-	aboutOutput = "The result is short: 400 bytes for a success, 4096 for a failure. --max-output changes that, 0 shows everything.\n" +
+	aboutOutput = "The result is short: 400 bytes for a success, for each job if there are several, 4096 for a failure.\n" +
+		"--max-output changes that, 0 shows everything.\n" +
 		"Its last line, next:, is what to do. --json is not cut."
 	aboutWait = "If the job is not over after --wait-limit, the command ends with exit code 5 and the job goes on. The default is\n" +
-		"$STORMO_WAIT_LIMIT, else 9m; 0 waits without a limit. It does not apply to \"stormo run\" on this machine: there the job ends\n" +
-		"with the command.\n\n" +
+		"$STORMO_WAIT_LIMIT, else 9m; 0 waits without a limit. It does not apply to \"stormo run\" on this machine: there the\n" +
+		"job ends with the command.\n\n" +
 		aboutOutput
 )
 
 const usage = `usage: stormo <command> [arguments]
 
-  run <job>        run a job of this project and wait for it
-  wait <id>        wait for a job
+  run <job>...     run jobs of this project and wait for them
+  wait <id>...     wait for jobs
   attach <id>      wait for a job, printing its log
   results <id>     show the result of a job
-  cancel <id>      cancel a job
+  cancel <id>...   cancel jobs
   jobs             list the jobs of this project
   init             propose stormo.yaml, or instructions for agents
   validate         check stormo.yaml
@@ -210,7 +232,9 @@ const usage = `usage: stormo <command> [arguments]
   server backup <file>
                    copy its data
   agent            run jobs on this machine
-  service          start the server or the agent by itself
+  agent only [names]
+                   show or choose whose jobs this machine takes
+  service          start the server or the agent by itself, or restart it
   doctor           check this machine and say what to fix
   version          print the version
 
@@ -275,6 +299,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		if len(rest) > 0 && rest[0] == "backup" {
 			name, rest = "server backup", rest[1:]
 		}
+	case "agent":
+		if len(rest) > 0 && rest[0] == "only" {
+			name, rest = "agent only", rest[1:]
+		}
 	case "node", "token":
 		if len(rest) > 0 && commands[name+" "+rest[0]].run != nil {
 			name, rest = name+" "+rest[0], rest[1:]
@@ -314,6 +342,9 @@ func flags(name string) *flag.FlagSet {
 	return fs
 }
 
+// some is for parse: one positional argument or more.
+const some = -1
+
 // parse reads flags before and after the n positional arguments. When done, the
 // command is over with that exit code: help was asked, or the usage is wrong.
 func (a *App) parse(fs *flag.FlagSet, args []string, n int) (pos []string, code int, done bool) {
@@ -332,7 +363,7 @@ func (a *App) parse(fs *flag.FlagSet, args []string, n int) (pos []string, code 
 		pos = append(pos, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
-	if len(pos) != n {
+	if n == some && len(pos) == 0 || n != some && len(pos) != n {
 		return nil, a.wrongUsage("", help(fs.Name())), true
 	}
 	return pos, 0, false
@@ -465,7 +496,8 @@ func (a *App) jobs(_ context.Context, name string, args []string) int {
 		return model.ExitConfig
 	}
 	for _, job := range slices.Sorted(maps.Keys(p.Jobs)) {
-		fmt.Fprintf(a.Stdout, "%-20s %s\n", job, describe(p.Jobs[job]))
+		// The file is that of a project which may be only just cloned.
+		fmt.Fprintf(a.Stdout, "%-20s %s\n", job, plain(describe(p.Jobs[job])))
 	}
 	return model.ExitOK
 }
@@ -517,24 +549,58 @@ func (a *App) status(ctx context.Context, name string, args []string) int {
 		}
 		return a.fail(exitCode(err), err)
 	}
+	scrub(&st)
 	switch {
 	case a.json:
 		a.writeJSON(st)
 	case *brief:
+		// Only the nodes that take the jobs of who asks: the others are of no use
+		// to this one. An earlier coordinator tells no list, so all of them count.
+		if who := st.Access; who != nil {
+			st.Nodes = slices.DeleteFunc(st.Nodes, func(n model.Node) bool { return n.Info.Limits.Refuses(who.Name) != "" })
+		}
 		_, _ = fmt.Fprintln(a.Stdout, briefLine(st))
 	default:
 		_, _ = fmt.Fprintln(a.Stdout, briefLine(st))
+		// The one the others are compared with is not the fastest if one takes less.
+		beaten := slices.ContainsFunc(st.Nodes, func(n model.Node) bool {
+			return n.Speed != nil && n.Speed.Times > 0 && n.Speed.Times < 1
+		})
 		for _, n := range st.Nodes {
 			tools := []string{}
 			for _, tool := range slices.Sorted(maps.Keys(n.Info.Tools)) {
 				tools = append(tools, tool+" "+n.Info.Tools[tool])
 			}
-			fmt.Fprintf(a.Stdout, "%s: %s, %d heavy, %d light, %s\n", n.ID, nodeState(n), n.Heavy, n.Light, strings.Join(tools, ", "))
+			state := nodeState(n)
+			if n.Info.CPUs > 0 { // a node never seen has not told them
+				state += ", " + model.Count(n.Info.CPUs, "processor")
+			}
+			fmt.Fprintf(a.Stdout, "%s: %s, %d heavy, %d light, %s\n", n.ID, state, n.Heavy, n.Light, strings.Join(tools, ", "))
+			used := slices.DeleteFunc(slices.Clone(n.Info.Limits.Only), func(name string) bool { return slices.Contains(n.NoAccess, name) })
+			if len(used) > 0 {
+				fmt.Fprintf(a.Stdout, "  only for %s\n", strings.Join(used, ", "))
+			}
+			for _, name := range n.NoAccess {
+				fmt.Fprintf(a.Stdout, "  only for %s (no valid access has this name)\n", name)
+			}
+			// A node never seen has told nothing, and an earlier coordinator has no version.
+			if v := n.Info.Version; st.Version != "" && v != st.Version && !n.LastSeen.IsZero() {
+				fmt.Fprintf(a.Stdout, "  runs %s, the coordinator %s\n", cmp.Or(v, "an earlier version"), st.Version)
+			}
 			for _, issue := range n.Info.PowerIssues {
 				fmt.Fprintf(a.Stdout, "  power: %s\n", issue)
 			}
+			if line := speedLine(n.Speed, beaten); line != "" {
+				fmt.Fprintf(a.Stdout, "  speed: %s\n", line)
+			}
 		}
+		// Whose each job is matters only if some are of another access.
+		others := st.Access != nil && slices.ContainsFunc(st.Jobs, func(j api.ActiveJob) bool { return j.Submitter != st.Access.Name })
 		for _, j := range st.Jobs {
+			by := ""
+			if others && j.Submitter != "" {
+				by = ", by " + j.Submitter
+			}
 			at := ""
 			if j.NodeID != "" {
 				at = " on " + j.NodeID
@@ -543,13 +609,30 @@ func (a *App) status(ctx context.Context, name string, args []string) int {
 			if why != "" {
 				why = fmt.Sprintf(", waiting, %s%s", j.Wait, why)
 			}
-			fmt.Fprintf(a.Stdout, "job %s: %s of %s, %s%s%s\n", j.ID, j.Name, j.Project, j.State, at, why)
+			fmt.Fprintf(a.Stdout, "job %s: %s of %s%s, %s%s%s\n", j.ID, j.Name, j.Project, by, j.State, at, why)
 		}
 		if n := st.Queued + st.Running - len(st.Jobs); n > 0 && len(st.Jobs) > 0 {
 			fmt.Fprintf(a.Stdout, "and %s\n", model.Count(n, "more unfinished job"))
 		}
 	}
 	return model.ExitOK
+}
+
+// speedLine says how fast a node is, or "" if there is nothing to say: no runs,
+// or enough of its own and no other node with enough to compare with.
+func speedLine(s *model.NodeSpeed, beaten bool) string {
+	switch {
+	case s == nil:
+	case s.Times > 0 && s.Than == "" && beaten:
+		return fmt.Sprintf("the others are compared with it (%s)", model.Count(s.Runs, "run"))
+	case s.Times > 0 && s.Than == "":
+		return fmt.Sprintf("the fastest (%s)", model.Count(s.Runs, "run"))
+	case s.Times > 0:
+		return fmt.Sprintf("about %.1f times as long as %s for the same jobs (%s)", s.Times, model.OneLine(s.Than, 100), model.Count(s.Runs, "run"))
+	case s.Runs < sched.TrustedRuns:
+		return fmt.Sprintf("not known yet (%d of %d runs)", s.Runs, sched.TrustedRuns)
+	}
+	return ""
 }
 
 func nodeState(n model.Node) string {

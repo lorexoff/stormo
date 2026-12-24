@@ -63,7 +63,8 @@ var events = []event{
 		w.confirm(pick(w, n.offers), w.fate(n))
 	})},
 	{"finish with success", 8, false, onNode((*node).busy, func(w *world, n *node) {
-		w.finish(n, pick(w, n.ending()), model.Outcome{Success: true, Summary: "ok"})
+		l := pick(w, n.ending())
+		w.finish(n, l, w.success(l.job, "ok"))
 	})},
 	{"finish with failure", 8, false, onNode((*node).busy, func(w *world, n *node) {
 		l := pick(w, n.ending())
@@ -80,7 +81,7 @@ var events = []event{
 		if j.ended && j.req.IdempotencyKey == "" || w.now.Sub(j.view.Job.Created) >= 23*time.Hour {
 			return false
 		}
-		w.submit(j.req)
+		w.submit(j.who, j.req)
 		return true
 	}},
 	{"duplicate result", 3, true, func(w *world) bool {
@@ -93,7 +94,7 @@ var events = []event{
 				if l.outcome == nil {
 					o := w.failure(l.job)
 					if w.chance(0.5) {
-						o = model.Outcome{Success: true, Summary: "late"}
+						o = w.success(l.job, "late")
 					}
 					l.outcome = &o
 				}
@@ -169,7 +170,7 @@ var events = []event{
 				if l.outcome == nil {
 					o := w.failure(l.job)
 					if w.chance(0.3) {
-						o = model.Outcome{Success: true, Summary: "ok"}
+						o = w.success(l.job, "ok")
 					}
 					l.outcome = &o
 					l.node.work = without(l.node.work, l)
@@ -276,11 +277,11 @@ func (w *world) stray(can func(*lease) bool, send func(*lease, fate)) bool {
 
 func (w *world) submitNew() bool {
 	name := fmt.Sprintf("job%d", w.step)
-	r := api.SubmitRequest{Project: "example", Name: name, SnapshotID: w.snapshot,
+	r := api.SubmitRequest{Project: "example", Name: name, SnapshotID: w.snapshot, Source: pick(w, []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}),
 		Spec: config.Job{Run: "true", Weight: pick(w, []string{config.WeightHeavy, config.WeightHeavy, config.WeightLight}),
 			Timeout: pick(w, []time.Duration{time.Minute, time.Minute, 5 * time.Minute, 30 * time.Minute, 0})}}
 	if w.chance(0.7) {
-		r.IdempotencyKey = name
+		r.IdempotencyKey = fmt.Sprintf("%032x", w.step)
 	}
 	if w.chance(0.3) {
 		r.Spec.Retry = config.RetryNever
@@ -294,7 +295,10 @@ func (w *world) submitNew() bool {
 	if w.chance(0.1) {
 		r.ForcedNode = pick(w, w.nodes).id
 	}
-	w.submit(r)
+	if w.chance(0.3) {
+		r.Spec.Run, r.Spec.Suite = "", &config.Suite{Type: config.SuiteJUnit, Run: "true", Reports: []string{"r.xml"}}
+	}
+	w.submit(pick(w, []string{"ana", "ana.agent", "bob"}), r)
 	return true
 }
 
@@ -307,6 +311,24 @@ func (w *world) failure(j *job) model.Outcome {
 	return model.Outcome{ExitCode: 1, Reason: "simulated", Cause: pick(w, []model.Cause{model.CauseCommand, model.CauseArtifacts,
 		model.CauseConfig, model.CauseSetup, model.CauseSetup, model.CauseTimeout, model.CauseTimeout, model.CauseMemory, model.CauseDisk,
 		model.CauseSync, model.CauseServices, model.CauseTool, model.CauseAgentStopped, model.CauseCoordinator})}
+}
+
+// success makes up what a node says when its work went well. Some say it though
+// their own numbers do not: failed tests, no tests, or an exit code.
+func (w *world) success(j *job, summary string) model.Outcome {
+	o := model.Outcome{Success: true, Summary: summary}
+	lies := w.chance(0.3)
+	switch {
+	case j.req.Spec.Suite == nil:
+		if lies && w.chance(0.3) {
+			o.ExitCode = 1
+		}
+	case !lies:
+		o.Tests = &model.Tests{Executed: 3, Skipped: 1}
+	default:
+		o.Tests = pick(w, []*model.Tests{nil, {}, {Executed: 9, Failed: 5}})
+	}
+	return o
 }
 
 // finish ends one piece of work and usually sends the result at once.
@@ -372,7 +394,8 @@ func (w *world) settle() {
 					n.work = without(n.work, l)
 					n.results = append(n.results, l)
 					if l.outcome == nil {
-						l.outcome = &model.Outcome{Success: true, Summary: "ok"}
+						o := w.success(l.job, "ok")
+						l.outcome = &o
 					}
 					w.deliver(l, w.fate(n))
 				}
@@ -635,7 +658,8 @@ func expected() []string {
 		"no node: none compatible", "no node: offline", "no node: resources",
 		"result accepted from started", "result accepted from suspect", "result repeated", "result refused",
 		"start 1", "start 2", "start 3", "result from suspect with another assigned", "suspect back with another assigned",
-		"confirmation refused", "work stopped", "submission repeated", "submission refused",
+		"confirmation refused", "work stopped", "unproved success", "unproved success repeated", "unproved success after a restart", "submission repeated", "submission refused",
+		"assignment on a node of one person", "assignment on a node of two people", "narrow job before others", "turn of another person before an older job", "turn of another folder before an older job",
 	}
 	for _, e := range events {
 		all = append(all, "event: "+e.name)

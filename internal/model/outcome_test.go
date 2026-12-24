@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestOneLine(t *testing.T) {
@@ -83,5 +84,31 @@ func TestFailureText(t *testing.T) {
 		if got := f.String(); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
+	}
+}
+
+// The status reads the last results of every node: a text without a limit would make
+// it slow for everybody.
+func TestTextOfAnOutcomeIsBounded(t *testing.T) {
+	long := strings.Repeat("line \u00e8\n", 200_000)
+	o := Outcome{Reason: long, Summary: long, Stage: strings.Repeat("s", 300)}
+	o.Bound()
+	for what, s := range map[string]string{"reason": o.Reason, "summary": o.Summary} {
+		if len(s) > 64<<10 || len(s) < 60<<10 || !utf8.ValidString(s) || !strings.HasPrefix(s, "line \u00e8\nline ") {
+			t.Errorf("%s: %d bytes, %q...", what, len(s), s[:20])
+		}
+	}
+	if len(o.Stage) > 40 {
+		t.Errorf("stage: %d bytes", len(o.Stage))
+	}
+	again := o
+	if again.Bound(); again.Reason != o.Reason || again.Summary != o.Summary || again.Stage != o.Stage {
+		t.Error("doing it again changes it")
+	}
+	// The most that an agent sends: 32 KiB, and the names of what is missing.
+	honest := strings.Repeat("x", 58<<10)
+	o = Outcome{Summary: honest}
+	if o.Bound(); o.Summary != honest {
+		t.Error("an honest summary was cut")
 	}
 }

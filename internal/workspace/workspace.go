@@ -1,5 +1,5 @@
-// Package workspace keeps one stable directory per project and lane, updated
-// in place so build caches survive between jobs.
+// Package workspace keeps one stable directory per project, person and lane,
+// updated in place so build caches survive between jobs.
 package workspace
 
 import (
@@ -28,7 +28,7 @@ var ErrLocked = errors.New("workspace in use")
 
 const lockName = "lock"
 
-// Workspace is one lane of one project on a node.
+// Workspace is one lane of one folder of a project on a node.
 type Workspace struct {
 	root string
 	src  string
@@ -43,12 +43,20 @@ type fileState struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// Open prepares the lane's directories.
-func Open(root, project string, lane int) (*Workspace, error) {
-	if !config.ValidName(project) {
-		return nil, fmt.Errorf("invalid project name %q", project)
+// ValidFolder reports whether s can be the folder of a project under the root: a
+// project, or what model.WorkspaceName gives for a person.
+func ValidFolder(s string) bool {
+	project, person, of := strings.Cut(s, "@")
+	return config.ValidName(project) && (!of || config.ValidName(person))
+}
+
+// Open prepares the lane's directories. The folder is a project, or a project
+// and a person.
+func Open(root, folder string, lane int) (*Workspace, error) {
+	if !ValidFolder(folder) {
+		return nil, fmt.Errorf("invalid project name %q", folder)
 	}
-	base := filepath.Join(root, project, fmt.Sprintf("lane-%d", lane))
+	base := filepath.Join(root, folder, fmt.Sprintf("lane-%d", lane))
 	w := &Workspace{root: root, src: filepath.Join(base, "src"), meta: filepath.Join(base, "meta")}
 	for _, dir := range []string{base, w.src, w.meta} {
 		if err := ownDir(dir); err != nil {

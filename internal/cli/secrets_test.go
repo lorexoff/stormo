@@ -129,10 +129,13 @@ func TestSecretsOfTheMachineAreHidden(t *testing.T) {
 				c.run("status", "--brief")
 				return strings.HasPrefix(c.out.String(), "Stormo: 1 node ready")
 			})
-			// Another join is under way, and one file was left broken by an editor.
+			// Another join is under way, and one file was left broken by an editor. An
+			// agent that cannot read its own takes no job: there it is the other one.
 			agentConfig := filepath.Join(home, "agent", "config.yaml")
-			write(t, filepath.Join(home, "agent", "joining.yaml"), "token: "+newToken()+"\ncode: "+newToken()+"\n", 0o600)
-			write(t, agentConfig, read(t, agentConfig)+"\t: [broken\n", 0o600)
+			write(t, filepath.Join(home, "agent", "joining.yaml"), "token: "+newToken()+"\ncode: "+newToken()+"\n\t: [broken\n", 0o600)
+			if name == "local" {
+				write(t, agentConfig, read(t, agentConfig)+"\t: [broken\n", 0o600)
+			}
 
 			// Not what is of the jobs, nor the certificate, which is shown to anybody.
 			others := regexp.MustCompile(`^(runs|agent/work|agent/spool|server/(archive|leases|stormo\.db.*|cert\.pem))(/|$)`)

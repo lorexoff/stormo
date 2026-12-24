@@ -89,9 +89,14 @@ func Choose(job model.Job, nodes []model.Node, ready func(nodeID string) bool, n
 	nodes = slices.SortedFunc(slices.Values(nodes), func(a, b model.Node) int { return cmp.Compare(a.ID, b.ID) })
 
 	var usable []model.Node
-	var reasons []string
+	var reasons, others []string
 	var compatible, online, busy bool
 	for _, n := range nodes {
+		// With many computers of other people their names would hide the useful reason.
+		if job.ForcedNode == "" && !neverSeen(n) && n.Info.Limits.Refuses(job.Submitter) != "" {
+			others = append(others, n.ID)
+			continue
+		}
 		if why := incompatible(job, n.Info); why != "" && !neverSeen(n) {
 			reasons = append(reasons, n.ID+": "+why)
 			continue
@@ -105,6 +110,10 @@ func Choose(job model.Job, nodes []model.Node, ready func(nodeID string) bool, n
 		why := unusable(job, n, now, l)
 		if why == "" && !ready(n.ID) {
 			why = "not asking for work"
+			// With jobs on it, it is likely full for its own limit, which only it knows.
+			if jobs := n.Heavy + n.Light; jobs > 0 {
+				why = "already running " + model.Count(jobs, "job") + " and not asking for more (its --max-jobs, or see the log of its agent)"
+			}
 		}
 		if why != "" {
 			reasons = append(reasons, n.ID+": "+why)
@@ -116,6 +125,9 @@ func Choose(job model.Job, nodes []model.Node, ready func(nodeID string) bool, n
 		return Decision{Verdict: Assign, NodeID: slices.MinFunc(usable, preference(job)).ID}
 	}
 
+	if !compatible && len(others) > 0 {
+		reasons = append(reasons, "only for others: "+strings.Join(others, ", "))
+	}
 	d := Decision{Verdict: Wait, Reason: strings.Join(reasons, "; ")}
 	var limit time.Duration // zero: no limit
 	switch {
@@ -143,6 +155,9 @@ func neverSeen(n model.Node) bool { return !n.Online && n.LastSeen.IsZero() }
 
 // incompatible returns why the node can never run the job, or "".
 func incompatible(job model.Job, info model.NodeInfo) string {
+	if why := info.Limits.Refuses(job.Submitter); why != "" {
+		return why
+	}
 	needs := job.Spec.Needs
 	if len(needs.OS) > 0 && !slices.ContainsFunc(needs.OS, func(os string) bool { return slices.Contains(info.OS, os) }) {
 		return fmt.Sprintf("needs %s, offers %s", strings.Join(needs.OS, " or "), strings.Join(info.OS, ", "))
@@ -233,22 +248,31 @@ func unusable(job model.Job, n model.Node, now time.Time, l Limits) string {
 // gibibytes rounds down, so a value under a minimum is never shown as equal to it.
 func gibibytes(b uint64) float64 { return math.Floor(float64(b)/(1<<30)*10) / 10 }
 
-// preference orders usable nodes: never failed this job, warm workspace for the
-// project, lower load per CPU, then id (the input is sorted by id).
+// preference orders usable nodes: never failed this job, common before reserved,
+// which spares the computer that somebody sits at, warm folder of the project for
+// this person. Then, among the free computers that suit, the one with the fewest
+// jobs, then the one with the most processors; then the least loaded, then id (the
+// input is sorted by id).
 func preference(job model.Job) func(a, b model.Node) int {
-	rank := func(n model.Node) (failed, cold int, load float64) {
+	folder := model.WorkspaceName(job.Project, job.Submitter)
+	rank := func(n model.Node) (failed, reserved, cold int) {
 		if _, ok := job.Failed[n.ID]; ok {
 			failed = 1
 		}
-		if !slices.Contains(n.Projects, job.Project) {
+		if len(n.Info.Limits.Only) > 0 {
+			reserved = 1
+		}
+		if !slices.Contains(n.Projects, folder) {
 			cold = 1
 		}
-		return failed, cold, n.Info.Load / float64(max(n.Info.CPUs, 1))
+		return failed, reserved, cold
 	}
 	return func(a, b model.Node) int {
-		af, ac, al := rank(a)
-		bf, bc, bl := rank(b)
-		return cmp.Or(cmp.Compare(af, bf), cmp.Compare(ac, bc), cmp.Compare(al, bl))
+		af, ar, ac := rank(a)
+		bf, br, bc := rank(b)
+		return cmp.Or(cmp.Compare(af, bf), cmp.Compare(ar, br), cmp.Compare(ac, bc),
+			cmp.Compare(a.Heavy+a.Light, b.Heavy+b.Light), cmp.Compare(b.Info.CPUs, a.Info.CPUs),
+			cmp.Compare(a.Info.Load, b.Info.Load))
 	}
 }
 

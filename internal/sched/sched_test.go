@@ -229,7 +229,13 @@ func TestPreference(t *testing.T) {
 	warm := node("n2", func(n *model.Node) { n.Projects = []string{"other", "example"}; n.Info.Load = 9 })
 	check(t, choose(job(config.Needs{}), node("n1"), warm), assign("n2"))
 
-	// Load counts per CPU: 4 on 40 is lighter than 2 on 10.
+	// Warm is the folder of the person, whichever access sends the job.
+	anas := job(config.Needs{})
+	anas.Submitter = "ana.agent"
+	ready := node("n3", func(n *model.Node) { n.Projects = []string{"example@ana"}; n.Info.Load = 9 })
+	check(t, choose(anas, node("n1"), warm, ready), assign("n3"))
+
+	// More processors come before less load: 4 on 40 beats 2 on 10.
 	small := node("n1", func(n *model.Node) { n.Info.Load = 2 })
 	big := node("n2", func(n *model.Node) { n.Info.Load = 4; n.Info.CPUs = 40 })
 	check(t, choose(job(config.Needs{}), small, big), assign("n2"))
@@ -239,6 +245,33 @@ func TestPreference(t *testing.T) {
 	// A node where the job never failed comes before a warm one where it did.
 	old := failed(job(config.Needs{}), "n2", time.Hour)
 	check(t, choose(old, node("n1"), warm), assign("n1"))
+
+	// Fewest jobs, then most processors, then least load: with the ids in either order.
+	sized := func(id string, cpus int, load float64, mut ...func(*model.Node)) model.Node {
+		return node(id, append(mut, func(n *model.Node) { n.Info.CPUs, n.Info.Load = cpus, load })...)
+	}
+	light := func(n *model.Node) { n.Light = 1 }
+	for _, id := range [][2]string{{"n1", "n2"}, {"n2", "n1"}} {
+		a, b := id[0], id[1]
+		both := func(j model.Job, x, y model.Node, want string) {
+			t.Helper()
+			check(t, choose(j, x, y), assign(want))
+		}
+		both(job(config.Needs{}), sized(a, 8, 0), sized(b, 12, 0.09), b)
+		both(job(config.Needs{}), sized(a, 8, 0), sized(b, 12, 4), b)
+		both(job(config.Needs{}), sized(a, 8, 0), sized(b, 12, 0, light), a)
+		both(lightJob(), sized(a, 8, 0), sized(b, 12, 0, light), a)
+		both(job(config.Needs{}), sized(a, 8, 2), sized(b, 8, 1), b)
+		both(job(config.Needs{}), sized(a, 8, 1), sized(b, 8, 1), "n1")
+	}
+
+	// Warm and common still come before the jobs and the processors.
+	loadedWarm := sized("n2", 8, 0, light, func(n *model.Node) { n.Projects = []string{"example"} })
+	check(t, choose(job(config.Needs{}), sized("n1", 12, 0), loadedWarm), assign("n2"))
+	anas = job(config.Needs{})
+	anas.Submitter = "ana"
+	reserved := sized("n1", 12, 0, func(n *model.Node) { n.Info.Limits.Only = []string{"ana"} })
+	check(t, choose(anas, reserved, sized("n2", 8, 0, light)), assign("n2"))
 }
 
 // What a node offers is not known before its first heartbeat, so it is offline
@@ -293,7 +326,10 @@ func TestIdleNodeNotAskingIsUnusable(t *testing.T) {
 	check(t, choose(j, node("n1", heavy)), wait(model.WaitBusy, "n1: already running a heavy job"))
 	light := lightJob()
 	light.Wait, light.WaitSince = j.Wait, j.WaitSince
-	check(t, choose(light, node("n1", heavy)), wait(model.WaitBusy, "n1: not asking for work"))
+	// A node with a job that does not ask: its limit, or what its agent logs.
+	check(t, choose(light, node("n1", heavy)), wait(model.WaitBusy, "n1: already running 1 job and not asking for more (its --max-jobs, or see the log of its agent)"))
+	two := node("n1", heavy, func(n *model.Node) { n.Light = 1 })
+	check(t, choose(light, two), wait(model.WaitBusy, "n1: already running 2 jobs and not asking for more (its --max-jobs, or see the log of its agent)"))
 }
 
 func TestBusyWinsOverResources(t *testing.T) {

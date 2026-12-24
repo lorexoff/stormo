@@ -348,7 +348,7 @@ func TestJobRunsAndIsDelivered(t *testing.T) {
 	eventually(t, "an empty spool", func() bool { return len(attemptsIn(t, cfg.SpoolDir)) == 0 })
 	eventually(t, "the warm project", func() bool {
 		b := c.beats()
-		return slices.Equal(b[len(b)-1].Projects, []string{"example"}) && len(b[len(b)-1].Held) == 0
+		return slices.Equal(b[len(b)-1].Projects, []string{"example@test"}) && len(b[len(b)-1].Held) == 0
 	})
 	for _, dir := range []string{cfg.SpoolDir, cfg.WorkRoot} {
 		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {

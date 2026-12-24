@@ -46,6 +46,29 @@ The message says what each node lacks:
 | `go 1.23.4 found, 1.22 required` | Without `>=`, only versions that begin with 1.22 do. For later ones too, write `">=1.22"` |
 | `secret NPM_TOKEN missing` | [Add it](configuration.md#secrets) on the node, mode 600 |
 | `docker missing, required for services` | Install Docker with Compose there |
+| `only for others: ana-mac, bob-pc` | These computers are [reserved](office.md) to other people. Use a common one, or your own |
+
+## A node gets no job
+
+| Its log or `stormo status` says | What to do |
+|---|---|
+| `update the coordinator first` | It has a list of people, and the coordinator is of an earlier version: update that |
+| `cannot read whose jobs this node takes` | Set right `~/.stormo/agent/config.yaml`: the agent reads it again by itself |
+| `not asking for work`, or `already running 1 job and not asking for more`, just after its list changed | Wait a minute. If it stays, look at the log of the agent |
+| drained, and its list lets in somebody new | An administrator runs `stormo node resume <name>`. `stormo audit` shows `node.widened` |
+| drained, and nobody changed its list | Somebody else may use its token. Give it a new one: `stormo node enroll <name> --replace` |
+
+Several jobs fail within seconds on one computer: `stormo node drain` it and run them again. A computer that fails fast
+is always free, so it gets the next job too.
+
+## The coordinator refuses
+
+| It says | What to do |
+|---|---|
+| `too many requests at once` | An access, or a node, has 128 requests open at once at most. Commands wait up to 30 s: then try again, or give each group of agents an access of its own |
+| `has 1000 jobs that are not over` | Wait until some are, or `stormo cancel <id>...` |
+| `is too large: its commands, variables and lists take` | A job takes 64 KiB at most: move long scripts into files of the project |
+| `the disk of the coordinator is nearly full` | With less than 2 GiB free there it takes no code and no job, with less than 1 GiB no artifact, with less than 256 MiB no log: a job that succeeded then runs again, three times at most. Whoever runs it frees some |
 
 ## The job works here and fails on the node
 

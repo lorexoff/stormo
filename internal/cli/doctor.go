@@ -87,7 +87,9 @@ func withoutHome(s string) string {
 // hold no token, access string or password, nor the home folder.
 func (d *diagnosis) add(id, status, detail, fix string) {
 	clean := func(s string) string {
-		s = withoutHome(userinfo.ReplaceAllString(withoutAccess(s), "://...@"))
+		// First, so that an escape code cannot break a secret in two. Not every text
+		// is of this machine: some are the coordinator's.
+		s = withoutHome(userinfo.ReplaceAllString(withoutAccess(plain(s)), "://...@"))
 		for _, secret := range d.secrets {
 			if len(secret) >= 4 {
 				s = strings.ReplaceAll(s, secret, "...")
@@ -243,7 +245,7 @@ func (a *App) checkConnection(ctx context.Context, d *diagnosis, side string, cf
 	fix := askForAccess + reconnect
 	var no api.Error
 	if side == "client" && json.Unmarshal(body, &no) == nil && no.Error != "" {
-		refused += ": " + plain(no.Error) // expired, revoked or unknown
+		refused += ": " + no.Error // expired, revoked or unknown
 	}
 	if side == "node" {
 		accepted, fix = id("registration"), "on a client: stormo node enroll <name> --replace; then here: "
@@ -277,13 +279,13 @@ func checkAccess(d *diagnosis, a api.OwnAccess) {
 		model.RoleUser:   "it can run jobs and cancel its own",
 		model.RoleAdmin:  "it can do everything",
 	}[a.Role]
-	d.ok("client.role", fmt.Sprintf("access %s has the role %s: %s", plain(a.Name), plain(string(a.Role)), may))
+	d.ok("client.role", fmt.Sprintf("access %s has the role %s: %s", a.Name, a.Role, may))
 	switch at := a.Expires.Local().Format("2006-01-02 15:04"); {
 	case a.Expires.IsZero():
 		d.ok("client.expiry", "the access does not expire")
 	case time.Until(a.Expires) < expiryNotice:
 		d.warn("client.expiry", "the access expires on "+at, fmt.Sprintf(
-			"ask an administrator for another one, made with: stormo token create <name> --role %s; then: %s", plain(string(a.Role)), reconnect))
+			"ask an administrator for another one, made with: stormo token create <name> --role %s; then: %s", a.Role, reconnect))
 	default:
 		d.ok("client.expiry", "the access expires on "+at)
 	}
@@ -334,16 +336,38 @@ func (a *App) checkProject(ctx context.Context, d *diagnosis) {
 func (a *App) checkNode(ctx context.Context, d *diagnosis) {
 	cfg, err := a.nodeConfig()
 	if err != nil {
-		d.badConfig("node.config", a.agentConfigPath(), err, rejoin, rejoin)
+		d.badConfig("node.config", a.agentConfigPath(), err, rejoin, rejoin+" --only NAMES (without --only for everybody's jobs, once the file is deleted)")
 	} else {
 		d.secrets = append(d.secrets, cfg.Token)
 		d.ok("node.config", a.agentConfigPath())
 		a.checkConnection(ctx, d, "node", userConfig{Coordinator: cfg.Coordinator, Fingerprint: cfg.Fingerprint, Token: cfg.Token},
 			"/v1/agent/snapshots/"+strings.Repeat("0", 64)) // a snapshot that cannot be there
+		a.checkOnly(ctx, d, cfg.Only)
 	}
 	a.checkService(ctx, d)
 	a.checkMachine(ctx, d)
 	a.checkSecrets(d)
+}
+
+// checkOnly says whose jobs this node takes. On the computer of the coordinator,
+// those of everybody are a danger as soon as somebody else has an access.
+func (a *App) checkOnly(ctx context.Context, d *diagnosis, only []string) {
+	file, coordinator := a.coordinatorAccess()
+	if len(only) > 0 || !coordinator {
+		d.ok("node.only", whoseJobs(only))
+		return
+	}
+	others, err := a.otherSenders(ctx)
+	if err == nil && len(others) == 0 {
+		d.ok("node.only", whoseJobs(only)+"; the coordinator is on it too, and nobody else can send jobs")
+		return
+	}
+	who := "it is not known who has an access"
+	if err == nil {
+		who = "others with an access: " + strings.Join(others, ", ")
+	}
+	d.warn("node.only", whoseJobs(only)+", and the coordinator with its data in "+filepath.Dir(file)+
+		" is on it too: who can send jobs can become its administrator; "+who, "stormo agent only "+a.sender(ctx))
 }
 
 func (a *App) checkService(ctx context.Context, d *diagnosis) {

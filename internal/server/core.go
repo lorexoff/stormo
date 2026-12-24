@@ -45,6 +45,10 @@ const (
 	auditRetention    = 365 * 24 * time.Hour
 
 	codeValidity = 15 * time.Minute
+
+	// Of a job, in JSON, without the tests to repeat: every pass of the scheduler
+	// loads the whole queue.
+	maxJob = 64 << 10
 )
 
 var (
@@ -69,6 +73,7 @@ func refuse(exitCode int, format string, args ...any) error {
 // the access "local", which is an admin.
 type Config struct {
 	DataDir, APIToken string
+	Version           string // of the program, told in the status
 
 	Now    store.Clock  // default time.Now
 	Limits sched.Limits // default sched.DefaultLimits
@@ -90,10 +95,11 @@ type Core struct {
 	archive *archive.Archive
 	unlock  func()
 
-	wake chan struct{} // holds one event until the scheduler looks
-	pass sync.Mutex    // held during a scheduling pass
-	done chan struct{} // closed by Close
-	busy sync.WaitGroup
+	wake  chan struct{} // holds one event until the scheduler looks
+	pass  sync.Mutex    // held during a scheduling pass
+	turns sched.Turns   // whose job goes first, guarded by pass
+	done  chan struct{} // closed by Close
+	busy  sync.WaitGroup
 
 	mu      sync.Mutex // guards what follows, never held during I/O
 	closed  bool
@@ -108,7 +114,12 @@ type Core struct {
 	refusedJoins int
 	refusalsTold time.Time
 
-	visits map[*visit]struct{} // the open requests of clients
+	visits   map[*visit]struct{} // the open requests of clients
+	requests map[string]int      // how many are open, by accessKey or node id
+	// The places for the manifests that are held in memory, by access, and those for
+	// large ones. None is ever taken out: they are as many as the names of accesses,
+	// which are never given twice.
+	manifests map[string]chan struct{}
 	// Noted and not written yet: when each access was last used, the requests
 	// refused and whose they were. Then when each was last written.
 	used         map[string]time.Time
@@ -131,6 +142,10 @@ type Core struct {
 	artifactFiles int
 	writeAt       func(*os.File, []byte, int64) (int, error)
 	strangerWait  time.Duration
+	bodyWait      time.Duration
+	maxOpen       int
+	largeManifest int64 // bytes
+	diskFree      func(path string) (uint64, error)
 }
 
 // NewCore opens the data directory, which belongs to one coordinator at a time.
@@ -176,8 +191,8 @@ func NewCore(cfg Config) (*Core, error) {
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
 		waiting: map[string]*request{}, reasons: map[string]string{}, uploads: map[string]*usage{}, revoked: map[string]uint64{},
 		readyWithin: 3 * tickEvery, pollWait: defaultPollWait, artifactQuota: defaultArtifactQuota, maxStream: api.MaxStream, artifactFiles: defaultArtifactFiles,
-		writeAt: (*os.File).WriteAt, strangerWait: joinLimit,
-		visits: map[*visit]struct{}{}, used: map[string]time.Time{}, usedNoted: map[string]time.Time{},
+		writeAt: (*os.File).WriteAt, strangerWait: joinLimit, bodyWait: defaultBodyWait, maxOpen: defaultMaxOpen, largeManifest: defaultLargeManifest, diskFree: platform.DiskFree,
+		visits: map[*visit]struct{}{}, requests: map[string]int{}, manifests: map[string]chan struct{}{}, used: map[string]time.Time{}, usedNoted: map[string]time.Time{},
 	}
 	if cfg.APIToken != "" {
 		if c.localValid, err = s.SetLocal(context.Background(), hash([]byte(cfg.APIToken))); err != nil {
@@ -285,34 +300,86 @@ func (c *Core) PutSnapshot(m snapshot.Manifest) (api.SnapshotResponse, error) {
 	return api.SnapshotResponse{ID: id, Missing: append([]string{}, missing...)}, nil
 }
 
-// PutBlob stores a content under its hash.
-func (c *Core) PutBlob(sha string, r io.Reader) error { return c.archive.PutBlob(sha, r) }
+// PutBlob stores a content under its hash, while there is room.
+func (c *Core) PutBlob(sha string, r io.Reader) error {
+	return c.archive.PutBlob(sha, c.whileRoom(r, minFree))
+}
 
-// snapshotOf returns the manifest of a snapshot to a node that has a job on it.
-// To the others it says what it says of one that does not exist.
-func (c *Core) snapshotOf(ctx context.Context, node, id string) (snapshot.Manifest, error) {
+// needRoom refuses what would leave less than some space free on the disk. Results
+// are always taken: a job that is over must not be lost.
+func (c *Core) needRoom(least uint64) error {
+	free, err := c.diskFree(c.cfg.DataDir)
+	if err != nil || free >= least { // not known: go on
+		return nil
+	}
+	return fmt.Errorf("%w: it has %.1f GiB free, and this needs %g: whoever runs it has to free some",
+		errNoRoom, float64(free)/(1<<30), float64(least)/(1<<30))
+}
+
+// whileRoom reads r and looks at the disk before the first byte and at each MiB.
+func (c *Core) whileRoom(r io.Reader, least uint64) io.Reader {
+	return &roomReader{c: c, r: r, least: least}
+}
+
+type roomReader struct {
+	c     *Core
+	r     io.Reader
+	least uint64
+	left  int // bytes until the next look
+}
+
+func (r *roomReader) Read(p []byte) (int, error) {
+	if r.left <= 0 {
+		if err := r.c.needRoom(r.least); err != nil {
+			return 0, err
+		}
+		r.left = 1 << 20
+	}
+	n, err := r.r.Read(p)
+	r.left -= n
+	return n, err
+}
+
+// mayRead lets a node read the snapshots of its jobs. To the others it says what
+// is said of one that does not exist.
+func (c *Core) mayRead(ctx context.Context, node, id string) error {
 	ok, err := c.store.HasJobOn(ctx, node, id)
 	if err == nil && !ok {
 		err = fmt.Errorf("manifest %s: %w", id, archive.ErrNotFound)
 	}
-	if err != nil {
-		return snapshot.Manifest{}, err
+	return err
+}
+
+// snapshotOf opens the manifest of a snapshot for a node that has a job on it.
+func (c *Core) snapshotOf(ctx context.Context, node, id string) (io.ReadCloser, error) {
+	if err := c.mayRead(ctx, node, id); err != nil {
+		return nil, err
 	}
 	return c.archive.Manifest(id)
 }
 
 // checkContents refuses contents that are not in the snapshot, all together.
 func (c *Core) checkContents(ctx context.Context, node string, r api.ContentsRequest) error {
-	m, err := c.snapshotOf(ctx, node, r.Snapshot)
-	if err != nil {
+	if err := c.mayRead(ctx, node, r.Snapshot); err != nil {
 		return err
 	}
-	has := make(map[string]bool, len(m.Entries))
-	for _, e := range m.Entries {
-		has[e.SHA256] = e.Link == ""
+	left := make(map[string]bool, len(r.SHA256))
+	for _, sha := range r.SHA256 {
+		left[sha] = true
+	}
+	for e, err := range c.archive.Entries(r.Snapshot) {
+		if err != nil {
+			return err
+		}
+		if e.Link == "" {
+			delete(left, e.SHA256)
+		}
+		if len(left) == 0 {
+			break
+		}
 	}
 	for _, sha := range r.SHA256 {
-		if !has[sha] {
+		if left[sha] {
 			return fmt.Errorf("blob %s: %w", sha, archive.ErrNotFound)
 		}
 	}
@@ -343,6 +410,9 @@ func (c *Core) Submit(ctx context.Context, submitter string, r api.SubmitRequest
 	if !errors.Is(err, store.ErrNotFound) {
 		return none, err
 	}
+	if err := c.needRoom(minFree); err != nil {
+		return none, err
+	}
 	missing, err := c.archive.Touch(r.SnapshotID)
 	if errors.Is(err, archive.ErrNotFound) {
 		return none, refuse(model.ExitInfra, "snapshot %s is not uploaded", r.SnapshotID)
@@ -350,19 +420,27 @@ func (c *Core) Submit(ctx context.Context, submitter string, r api.SubmitRequest
 	if err != nil {
 		return none, err
 	}
-	if len(missing) > 0 {
-		return none, refuse(model.ExitInfra, "snapshot %s is incomplete: %d file(s) to upload", r.SnapshotID, len(missing))
+	if n := len(missing); n > 0 {
+		more := ""
+		if n == archive.MaxMissing {
+			more = "at least "
+		}
+		return none, refuse(model.ExitInfra, "snapshot %s is incomplete: %s%d file(s) to upload", r.SnapshotID, more, n)
 	}
 	nodes, err := c.store.Nodes(ctx)
 	if err != nil {
 		return none, err
 	}
-	d := sched.Choose(model.Job{Project: r.Project, ForcedNode: r.ForcedNode, Spec: r.Spec}, nodes,
+	d := sched.Choose(model.Job{Project: r.Project, Submitter: submitter, ForcedNode: r.ForcedNode, Spec: r.Spec}, nodes,
 		func(string) bool { return false }, c.cfg.Now(), c.cfg.Limits)
 	if d.Verdict == sched.Reject {
 		return none, refuse(model.ExitNoNode, "%s", d.Reason)
 	}
 	id, existed, err := c.store.Enqueue(ctx, job)
+	if errors.Is(err, store.ErrTooMany) {
+		return none, refuse(model.ExitInfra, "access %s has %d jobs that are not over, which is the most: "+
+			"wait until some are, or end those you do not need with \"stormo cancel <id>\"", submitter, store.MaxUnfinished)
+	}
 	if err != nil {
 		return none, err
 	}
@@ -380,6 +458,20 @@ func validate(r api.SubmitRequest) error {
 	// The null device stands for a tree without packages.
 	if errs := config.Validate(&p, &config.Services{Names: r.Spec.Needs.Services}, os.DevNull); len(errs) > 0 {
 		return refuse(model.ExitConfig, "%v", errors.Join(errs...))
+	}
+	for what, id := range map[string]string{"source": r.Source, "idempotency key": r.IdempotencyKey} {
+		if id != "" && !randomID.MatchString(id) {
+			return refuse(model.ExitConfig, "invalid %s: it must be 32 hexadecimal digits", what)
+		}
+	}
+	// The tests to repeat have a limit of their own, below.
+	rest := r
+	rest.Only = nil
+	if b, err := json.Marshal(rest); err != nil {
+		return err
+	} else if len(b) > maxJob {
+		return refuse(model.ExitConfig, "job %s is too large: its commands, variables and lists take %d KiB, and %d is the most: "+
+			"move long scripts into files of the project", r.Name, (len(b)+1023)>>10, maxJob>>10)
 	}
 	if r.Commit != "" && !commitID.MatchString(r.Commit) {
 		return refuse(model.ExitConfig, "invalid commit %q", r.Commit)
@@ -403,7 +495,10 @@ func validate(r api.SubmitRequest) error {
 	return nil
 }
 
-var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+var (
+	commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	randomID = regexp.MustCompile(`^[0-9a-f]{32}$`) // of the commands since 0.1.0
+)
 
 // contentKey is equal for requests that would run the same thing.
 func contentKey(r api.SubmitRequest) (string, error) {
@@ -455,8 +550,34 @@ func (c *Core) Status(ctx context.Context) (api.Status, error) {
 	if err != nil {
 		return api.Status{}, err
 	}
+	// Only an admin may list the accesses: the others learn no more than which
+	// names of a node's list have none.
+	var accesses []model.Access
+	if slices.ContainsFunc(nodes, func(n model.Node) bool { return len(n.Info.Limits.Only) > 0 }) {
+		if accesses, err = c.store.Accesses(ctx); err != nil {
+			return api.Status{}, err
+		}
+	}
 	for i := range nodes {
+		// Stored by an earlier version, a node can have sent anything.
+		h := api.HeartbeatRequest{Info: nodes[i].Info, Projects: nodes[i].Projects}
+		h.Bound()
+		nodes[i].Info, nodes[i].Projects = h.Info, h.Projects
 		nodes[i].Info.Secrets = nil
+		nodes[i].NoAccess = store.Unused(nodes[i].Info.Limits.Only, accesses)
+	}
+	// One computer has nothing to be compared with. The status does not fail for this.
+	if len(nodes) > 1 {
+		runs, err := c.store.CleanRuns(ctx)
+		if err != nil {
+			c.log.Error("speed of the nodes", "err", err)
+		}
+		speeds := sched.Speeds(runs)
+		for i := range nodes {
+			if s, ok := speeds[nodes[i].ID]; ok {
+				nodes[i].Speed = &model.NodeSpeed{Times: s.Times, Than: s.Than, Runs: s.Runs}
+			}
+		}
 	}
 	queued, running, err := c.store.Counts(ctx)
 	if err != nil {
@@ -465,7 +586,7 @@ func (c *Core) Status(ctx context.Context) (api.Status, error) {
 	active, err := c.store.Unfinished(ctx, api.MaxActive)
 	jobs := make([]api.ActiveJob, len(active))
 	for i, j := range active {
-		jobs[i] = api.ActiveJob{ID: j.ID, Project: j.Project, Name: j.Name, State: j.State,
+		jobs[i] = api.ActiveJob{ID: j.ID, Submitter: j.Submitter, Project: j.Project, Name: j.Name, State: j.State,
 			Wait: j.Wait, WaitReason: j.WaitReason}
 		if j.State == model.JobRunning { // a queued one can have the node it was lost on
 			jobs[i].NodeID = j.NodeID
@@ -480,7 +601,7 @@ func (c *Core) Status(ctx context.Context) (api.Status, error) {
 			jobs[i].WaitReason = reason
 		}
 	}
-	return api.Status{Nodes: append([]model.Node{}, nodes...), Queued: queued, Running: running, Jobs: jobs}, err
+	return api.Status{Version: c.cfg.Version, Nodes: append([]model.Node{}, nodes...), Queued: queued, Running: running, Jobs: jobs}, err
 }
 
 // Cancel ends a job. Its node learns at the next heartbeat.
@@ -587,6 +708,16 @@ func (c *Core) SetDrained(ctx context.Context, id string, drained bool) error {
 	return nil
 }
 
+// ResumeNode gives new jobs to a drained node again, and says whose.
+func (c *Core) ResumeNode(ctx context.Context, id string) (api.ResumeResponse, error) {
+	r, err := c.store.Resume(ctx, id)
+	if err != nil {
+		return api.ResumeResponse{}, fmt.Errorf("node %q: %w", id, err)
+	}
+	c.signal()
+	return api.ResumeResponse{Drained: r.Drained, Seen: r.Seen, Only: r.Only}, nil
+}
+
 // RemoveNode forgets a node and releases its jobs.
 func (c *Core) RemoveNode(ctx context.Context, id string) error {
 	if err := c.store.RemoveNode(ctx, id); err != nil {
@@ -612,6 +743,7 @@ func (c *Core) Heartbeat(ctx context.Context, nodeID string, r api.HeartbeatRequ
 }
 
 func (c *Core) heartbeat(ctx context.Context, who caller, r api.HeartbeatRequest) (api.HeartbeatResponse, error) {
+	r.Bound() // the only way in for what a node says about itself
 	stop, err := c.store.Heartbeat(ctx, who.node, r.Info, r.Projects, r.Held, who.tokenHash)
 	if errors.Is(err, store.ErrNotFound) && who.tokenHash != "" {
 		err = errRevoked // replaced or removed since it was checked
@@ -620,7 +752,7 @@ func (c *Core) heartbeat(ctx context.Context, who caller, r api.HeartbeatRequest
 		return api.HeartbeatResponse{}, err
 	}
 	c.signal()
-	return api.HeartbeatResponse{Stop: stop}, nil
+	return api.HeartbeatResponse{Stop: stop, Only: r.Info.Limits.Only}, nil
 }
 
 // Complete records the result of an attempt. Delivering it again is fine.

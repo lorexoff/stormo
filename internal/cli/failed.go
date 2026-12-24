@@ -55,6 +55,7 @@ func (a *App) onlyFailed(ctx context.Context, w *work) int {
 		return refuse("job %s has no finished run from this folder with a result of its tests", w.name)
 	}
 	last.Outcome.Bound()
+	plainJob(&last)
 	t := last.Outcome.Tests
 	switch {
 	case t == nil || t.Incomplete:

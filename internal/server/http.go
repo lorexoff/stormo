@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +30,27 @@ const (
 	maxLogBlock = 1 << 20
 	maxJoin     = 4 << 10
 	joinLimit   = 10 * time.Second
+
+	// For a body that is held in memory, as long as a node gives itself for the
+	// largest; twice that for a manifest, and for a stream that stands still. No
+	// client since 0.1.0 waits longer than this.
+	defaultBodyWait = 30 * time.Second
+	// Open requests of an access, or of a node. A command has one open at a time,
+	// and two for a moment when it follows a log that starts over: this is room for
+	// 30 commands that all do that, twice.
+	defaultMaxOpen = 128
+	// Manifests of an access in memory at once: the next ones wait. A larger one
+	// waits for the only place of its access, and for one of those of everybody: at
+	// 64 MiB it takes 300 MiB or more while it is checked.
+	maxManifests         = 4
+	defaultLargeManifest = 8 << 20 // some 60,000 files
+	maxLarge             = 2
+	// What clients send is refused with less free disk than this. The results of the
+	// nodes still have room.
+	minFree = 2 << 30
+	// Artifacts with less than this, and logs: what is left is for the database.
+	minFreeResults = 1 << 30
+	minFreeLogs    = 256 << 20
 
 	// Who opens a route that is not for the accesses.
 	roleAnyone model.Role = "anyone"
@@ -64,8 +87,16 @@ func Handler(c *Core) http.Handler {
 	mux := newRoutes(c).mux
 	// Before anything is checked: without this, a body that never comes holds
 	// the connection for ever, also after the request is refused.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := &timedWriter{ResponseWriter: rw, wait: 2 * c.bodyWait}
+		w.limit()
 		setReadDeadline(w, time.Now().Add(c.strangerWait))
+		// Go reads some of a body that was refused halfway before it answers, and
+		// sends the end of the answer after this, also if a handler gives up.
+		defer func() {
+			setReadDeadline(w, time.Now().Add(c.strangerWait))
+			w.limit()
+		}()
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -98,8 +129,8 @@ func newRoutes(c *Core) *routes {
 	client(model.RoleViewer, "GET /v1/last-run", maxJSON, h.getLastRun)
 	client(model.RoleViewer, "GET /v1/status", maxJSON, h.getStatus)
 	client(model.RoleAdmin, "POST /v1/nodes/enroll", maxJSON, h.enrollNode)
-	client(model.RoleAdmin, "POST /v1/nodes/{id}/drain", maxJSON, h.drainNode(true))
-	client(model.RoleAdmin, "POST /v1/nodes/{id}/resume", maxJSON, h.drainNode(false))
+	client(model.RoleAdmin, "POST /v1/nodes/{id}/drain", maxJSON, h.drainNode)
+	client(model.RoleAdmin, "POST /v1/nodes/{id}/resume", maxJSON, h.resumeNode)
 	client(model.RoleAdmin, "DELETE /v1/nodes/{id}", maxJSON, h.deleteNode)
 	client(model.RoleAdmin, "POST /v1/tokens", maxJSON, h.postToken)
 	client(model.RoleAdmin, "GET /v1/tokens", maxJSON, h.getTokens)
@@ -110,18 +141,25 @@ func newRoutes(c *Core) *routes {
 		rs.add(roleNode, pattern, h.guard(func(w http.ResponseWriter, r *http.Request) error {
 			since := h.registrations() // before the token is checked
 			node, err := h.nodeOf(r)
-			who := caller{node, since, hash([]byte(bearer(r)))}
-			if err == nil {
-				known(w)
-				err = limitBody(w, r, limit)
+			if err != nil {
+				return err
 			}
-			if err == nil {
+			who := caller{node, since, hash([]byte(bearer(r)))}
+			leave, err := h.open(node)
+			if err != nil {
+				return err
+			}
+			defer leave()
+			known(w)
+			// A copy: what the server does with the body after this is not for receive.
+			r = r.WithContext(store.As(r.Context(), "node:"+node))
+			if err = h.receive(w, r, limit); err == nil {
 				err = h.check(who) // the client decides how long the body takes
 			}
 			if err != nil {
 				return err
 			}
-			return serve(w, r.WithContext(store.As(r.Context(), "node:"+node)), who)
+			return serve(w, r, who)
 		}))
 	}
 	rs.add(roleAnyone, "POST /v1/agent/join", h.guard(h.join))
@@ -137,8 +175,64 @@ func newRoutes(c *Core) *routes {
 }
 
 // known lifts the limit of a request whose token was accepted: uploads and
-// polls are long.
-func known(w http.ResponseWriter) { setReadDeadline(w, time.Time{}) }
+// polls are long. Its body has those of receive.
+func known(w http.ResponseWriter) {
+	setReadDeadline(w, time.Time{})
+	if t, ok := w.(*timedWriter); ok {
+		t.lift()
+	}
+}
+
+// writePiece is what has to move on within the time of a write.
+const writePiece = 32 << 10
+
+// timedWriter gives an answer that nobody reads some time for each piece, and no
+// limit to the whole: a slow download goes on. Between two writes there is none
+// either, for a poll or a slow disk.
+type timedWriter struct {
+	http.ResponseWriter
+	wait time.Duration
+
+	mu  sync.Mutex // guards what follows and the deadline
+	cut time.Time  // when the whole answer ends, if it does: only ever sooner
+}
+
+// Unwrap is for http.ResponseController.
+func (t *timedWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+// SetWriteDeadline ends the answer by then, whatever is written.
+func (t *timedWriter) SetWriteDeadline(by time.Time) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cut.IsZero() || by.Before(t.cut) {
+		t.cut = by
+	}
+	return http.NewResponseController(t.ResponseWriter).SetWriteDeadline(t.cut)
+}
+
+func (t *timedWriter) limit() { t.set(time.Now().Add(t.wait)) }
+func (t *timedWriter) lift()  { t.set(time.Time{}) }
+
+func (t *timedWriter) set(by time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.cut.IsZero() && (by.IsZero() || t.cut.Before(by)) {
+		by = t.cut
+	}
+	_ = http.NewResponseController(t.ResponseWriter).SetWriteDeadline(by) // without a network there is none
+}
+
+func (t *timedWriter) Write(p []byte) (n int, err error) {
+	defer t.lift()
+	for {
+		t.limit()
+		piece := p[n:min(len(p), n+writePiece)]
+		m, err := t.ResponseWriter.Write(piece)
+		if n += m; err != nil || n == len(p) {
+			return n, err
+		}
+	}
+}
 
 func setReadDeadline(w http.ResponseWriter, t time.Time) {
 	_ = http.NewResponseController(w).SetReadDeadline(t) // without a network there is none
@@ -171,6 +265,9 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) error {
 	if r.ContentLength > limit {
 		return fmt.Errorf("body over %d bytes: %w", limit, errTooLarge)
 	}
+	if t, ok := w.(*timedWriter); ok {
+		w = t.ResponseWriter // MaxBytesReader tells the server itself that the body was too large
+	}
 	r.Body = requestBody{http.MaxBytesReader(w, r.Body, limit)}
 	if limit > maxJSON {
 		return nil
@@ -181,6 +278,53 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) error {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	return nil
+}
+
+// receive is limitBody for a request whose token was accepted. A body that is
+// held in memory must be here in time, and a stream must not stand still.
+func (h *handler) receive(w http.ResponseWriter, r *http.Request, limit int64) error {
+	b := &timedBody{ReadCloser: r.Body, ctx: r.Context(), w: w, wait: 2 * h.bodyWait}
+	switch {
+	case limit <= maxJSON:
+		b.end = time.Now().Add(h.bodyWait)
+	case limit <= maxManifest:
+		b.end = time.Now().Add(b.wait)
+	}
+	r.Body = b
+	return limitBody(w, r, limit)
+}
+
+// timedBody gives every read some time, and all of them together until end if
+// there is one. Between two reads there is no limit: the time that a slow disk
+// takes is not the client's.
+type timedBody struct {
+	io.ReadCloser
+	ctx  context.Context // of the request
+	w    http.ResponseWriter
+	wait time.Duration
+	end  time.Time
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	by := b.end
+	if by.IsZero() {
+		by = time.Now().Add(b.wait)
+	}
+	setReadDeadline(b.w, by)
+	// After that, or it could undo the cut of an access that ends right now.
+	if err := ended(b.ctx); err != nil {
+		return 0, err
+	}
+	if t, ok := b.w.(*timedWriter); ok { // the first read can send "100 Continue"
+		t.limit()
+		defer t.lift()
+	}
+	n, err := b.ReadCloser.Read(p)
+	setReadDeadline(b.w, time.Time{})
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.w.Header().Set("Connection", "close") // or the rest would be waited for before the answer
+	}
+	return n, err
 }
 
 // requestBody marks read errors as the client's.
@@ -198,6 +342,8 @@ var (
 	errBody     = errors.New("the request did not arrive in full")
 	errProtocol = errors.New("different protocol")
 	errToken    = errors.New("missing or wrong token for this route")
+	errBusy     = errors.New("too many requests at once")
+	errNoRoom   = errors.New("the disk of the coordinator is nearly full")
 )
 
 func checkProtocol(r *http.Request) error {
@@ -254,6 +400,8 @@ func classify(err error) (status, exitCode int) {
 		return http.StatusUnauthorized, model.ExitConfig
 	case errors.Is(err, errCode), errors.Is(err, errForbidden):
 		return http.StatusForbidden, model.ExitConfig
+	case errors.Is(err, errBusy): // with this code agents try again since 0.1.0, and commands that wait for a job
+		return http.StatusTooManyRequests, model.ExitInfra
 	case errors.Is(err, errTooLarge), errors.Is(err, api.ErrStreamLimit), errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge, model.ExitConfig
 	case errors.Is(err, errBody), errors.Is(err, api.ErrStream):
@@ -268,7 +416,7 @@ func classify(err error) (status, exitCode int) {
 		return http.StatusBadRequest, model.ExitConfig
 	case errors.Is(err, archive.ErrHash):
 		return http.StatusBadRequest, model.ExitInfra
-	case diskFull(err):
+	case diskFull(err), errors.Is(err, errNoRoom):
 		return http.StatusInsufficientStorage, model.ExitInfra
 	case errors.Is(err, errClosed):
 		return http.StatusServiceUnavailable, model.ExitInfra
@@ -301,16 +449,25 @@ func decode(r *http.Request, v any) error {
 	if err != nil {
 		return fmt.Errorf("read the request: %w", err)
 	}
+	return parse(b, v)
+}
+
+func parse(b []byte, v any) error {
 	if err := json.Unmarshal(b, v); err != nil {
 		return refuse(model.ExitConfig, "invalid request: %v", err)
 	}
 	return nil
 }
 
+// sendJSON sends an answer that is held in memory: unlike a file it has a limit for
+// the whole, 10 minutes, or who reads a little now and then would keep it for hours.
 func sendJSON(w http.ResponseWriter, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
+	}
+	if t, ok := w.(*timedWriter); ok {
+		_ = t.SetWriteDeadline(time.Now().Add(10 * t.wait))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b) // the client is gone
@@ -355,16 +512,71 @@ func (h *handler) abort(r *http.Request, err error) {
 	panic(http.ErrAbortHandler)
 }
 
-func (h *handler) postSnapshot(w http.ResponseWriter, r *http.Request, _ model.Access) error {
-	var m snapshot.Manifest
-	if err := decode(r, &m); err != nil {
-		return err
-	}
-	res, err := h.PutSnapshot(m)
+func (h *handler) postSnapshot(w http.ResponseWriter, r *http.Request, who model.Access) error {
+	res, err := h.takeManifest(r.Context(), who.Name, r.Body)
 	if err != nil {
 		return err
 	}
-	return sendJSON(w, res)
+	return sendJSON(w, res) // with no place held: nobody may be reading it
+}
+
+// takeManifest stores the manifest of an access. While a large one arrives it is on
+// the disk, so that a slow line holds none of the places for those.
+func (h *handler) takeManifest(ctx context.Context, access string, body io.Reader) (res api.SnapshotResponse, err error) {
+	if err := h.needRoom(minFree); err != nil {
+		return res, err
+	}
+	leave, err := h.hold(ctx, accessKey(access), maxManifests)
+	if err != nil {
+		return res, err
+	}
+	leave = sync.OnceFunc(leave)
+	defer leave()
+	b, err := io.ReadAll(io.LimitReader(body, h.largeManifest+1))
+	if err != nil {
+		return res, fmt.Errorf("read the request: %w", err)
+	}
+	if int64(len(b)) > h.largeManifest {
+		f, err := os.CreateTemp(h.cfg.DataDir, "manifest-*")
+		if err != nil {
+			return res, err
+		}
+		defer f.Close()
+		if err := os.Remove(f.Name()); err != nil { // the open file stays
+			return res, err
+		}
+		if _, err := f.Write(b); err != nil {
+			return res, err
+		}
+		leave()
+		if _, err := io.Copy(f, h.whileRoom(body, minFree)); err != nil {
+			return res, fmt.Errorf("read the request: %w", err)
+		}
+		// Always in this order.
+		for _, place := range []struct {
+			key string
+			of  int
+		}{{"large:" + access, 1}, {"large", maxLarge}} {
+			leave, err := h.hold(ctx, place.key, place.of)
+			if err != nil {
+				return res, err
+			}
+			defer leave()
+		}
+		size, err := f.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return res, err
+		}
+		b = make([]byte, size)
+		if _, err := f.ReadAt(b, 0); err != nil {
+			return res, err
+		}
+	}
+	var m snapshot.Manifest
+	if err := parse(b, &m); err != nil {
+		return res, err
+	}
+	return h.PutSnapshot(m)
 }
 
 // postBlobs stores each content as it arrives: after a failure the snapshot
@@ -487,10 +699,16 @@ func (h *handler) join(w http.ResponseWriter, r *http.Request) error {
 	return noContent(w, h.Join(r.Context(), req.Code, req.TokenHash))
 }
 
-func (h *handler) drainNode(drained bool) clientFunc {
-	return func(w http.ResponseWriter, r *http.Request, _ model.Access) error {
-		return noContent(w, h.SetDrained(r.Context(), r.PathValue("id"), drained))
+func (h *handler) drainNode(w http.ResponseWriter, r *http.Request, _ model.Access) error {
+	return noContent(w, h.SetDrained(r.Context(), r.PathValue("id"), true))
+}
+
+func (h *handler) resumeNode(w http.ResponseWriter, r *http.Request, _ model.Access) error {
+	res, err := h.ResumeNode(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
 	}
+	return sendJSON(w, res)
 }
 
 func (h *handler) deleteNode(w http.ResponseWriter, r *http.Request, _ model.Access) error {
@@ -538,7 +756,7 @@ func (h *handler) deleteToken(w http.ResponseWriter, r *http.Request, who model.
 	if err != nil {
 		return err
 	}
-	res := api.RevokeResponse{Invitations: gone.Invitations}
+	res := api.RevokeResponse{Invitations: gone.Invitations, Jobs: append([]string{}, gone.Jobs...), Nodes: gone.Nodes, Others: gone.Others}
 	if a := gone.LastAdmin; a.Name != "" {
 		res.LastAdmin = &api.OwnAccess{Name: a.Name, Role: a.Role, Expires: a.Expires}
 	}
@@ -648,7 +866,12 @@ func (h *handler) getManifest(w http.ResponseWriter, r *http.Request, who caller
 	if err != nil {
 		return err
 	}
-	return sendJSON(w, m)
+	defer m.Close()
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := io.Copy(w, m); err != nil {
+		h.abort(r, err)
+	}
+	return nil
 }
 
 // sendBlobs sends contents of the snapshot of a job to the node that has it,

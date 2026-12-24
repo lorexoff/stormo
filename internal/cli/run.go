@@ -41,8 +41,9 @@ type work struct {
 
 	// tree returns the commit of the tree, "" if unknown, and whether the tree has
 	// changes since. It may have to wait for git.
-	tree func() (commit string, dirty bool)
-	only []model.Failure
+	tree       func() (commit string, dirty bool)
+	only       []model.Failure
+	snapshotID string // of the manifest, once the coordinator has it
 }
 
 // staysHere tells whether the job never goes to another machine.
@@ -94,11 +95,24 @@ func (a *App) run(ctx context.Context, name string, args []string) int {
 	if o.detach && o.follow {
 		return a.wrongUsage("--detach does not wait: there is no log to follow", help(name))
 	}
+	if len(pos) > 1 {
+		switch {
+		case o.failed:
+			return a.onlyOne(name, pos[0], "--failed")
+		case o.follow:
+			return a.onlyOne(name, pos[0], "--follow")
+		case o.localServices:
+			return a.onlyOne(name, pos[0], "--allow-local-services")
+		}
+	}
 	p, ok := a.project()
 	if !ok {
 		return model.ExitConfig
 	}
 	a.pruneRuns()
+	if len(pos) > 1 {
+		return a.runSeveral(ctx, p, pos, o)
+	}
 	w := work{project: p, name: pos[0]}
 	if code := a.prepare(&w); code != model.ExitOK {
 		return code
@@ -114,6 +128,14 @@ func (a *App) run(ctx context.Context, name string, args []string) int {
 // prepare finds the job that w names and captures the code. Unless it returns
 // ExitOK, it has said why.
 func (a *App) prepare(w *work) int {
+	if code := a.find(w); code != model.ExitOK {
+		return code
+	}
+	return a.capture(w)
+}
+
+// find looks for the job that w names, as prepare does.
+func (a *App) find(w *work) int {
 	p := w.project
 	var ok bool
 	if w.job, ok = p.Jobs[w.name]; !ok {
@@ -121,16 +143,24 @@ func (a *App) prepare(w *work) int {
 			w.name, strings.Join(slices.Sorted(maps.Keys(p.Jobs)), ", ")), &api.Next{Kind: api.NextFix, Command: "stormo jobs"})
 	}
 	w.job.ProjectSetupSecrets = p.SetupSecrets
+	return model.ExitOK
+}
+
+// capture takes one copy of the code for jobs of the same project, which are
+// found already, as prepare does.
+func (a *App) capture(jobs ...*work) int {
+	p := jobs[0].project
 	// Before and after: if the tree changes in between, whose copy it is cannot be
 	// told.
 	commit, before := snapshot.Head(p.root)
-	var hidden bool
-	var err error
-	if w.manifest, hidden, err = p.snapshot(a.Home, a.notice); err != nil {
+	manifest, hidden, err := p.snapshot(a.Home, a.notice)
+	if err != nil {
 		return a.notCopied(p.root, err)
 	}
-	if err := uncopied(p.root, w.job.Suite, w.manifest); err != nil {
-		return a.mistake(fmt.Errorf("job %s: %w", w.name, err))
+	for _, w := range jobs {
+		if err := uncopied(p.root, w.job.Suite, manifest); err != nil {
+			return a.mistake(fmt.Errorf("job %s: %w", w.name, err))
+		}
 	}
 	// The copy is over: this look can go on while it is sent.
 	type head struct {
@@ -142,16 +172,18 @@ func (a *App) prepare(w *work) int {
 		now, after := snapshot.Head(p.root)
 		looked <- head{now, before || after || hidden || now != commit}
 	}()
-	w.tree = sync.OnceValues(func() (string, bool) {
+	tree := sync.OnceValues(func() (string, bool) {
 		h := <-looked
 		return h.commit, h.dirty
 	})
+	for _, w := range jobs {
+		w.manifest, w.tree = manifest, tree
+	}
 	return model.ExitOK
 }
 
 // start gives the job to the coordinator, or runs it here.
 func (a *App) start(ctx context.Context, w work, o runOptions) int {
-	p := w.project
 	if w.staysHere() {
 		plain := &api.Next{Kind: api.NextFix, Command: shellLine("stormo", "run", w.name)}
 		if o.node != "" {
@@ -167,34 +199,16 @@ func (a *App) start(ctx context.Context, w work, o runOptions) int {
 	if !ok {
 		return model.ExitConfig
 	}
-	limited, cancel := a.transferTime(ctx)
-	snapshotID, err := a.upload(limited, c, w)
-	late := err != nil && ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded)
-	cancel()
-	if late {
-		return a.failNext(model.ExitRunning, fmt.Errorf("the upload of the code is not over after %s, and no job exists yet: what has arrived is not sent again",
-			time.Since(a.began).Round(time.Second)), &api.Next{Kind: api.NextWait, Command: a.again})
-	}
 	var id string
 	var existed bool
+	err := a.sendCode(ctx, c, &w)
 	if err == nil && ctx.Err() == nil {
-		commit, dirty := w.tree()
-		req := api.SubmitRequest{
-			Project: p.Name, Name: w.name, SnapshotID: snapshotID, Setup: p.Setup, ForcedNode: o.node,
-			Source: a.source(p), IdempotencyKey: newKey(), Spec: w.job, Fresh: o.fresh,
-			Commit: commit, Dirty: dirty, Only: w.only,
-		}
-		id, existed, err = a.submit(ctx, c, req)
+		id, existed, err = a.send(ctx, c, w, o)
 	}
-	var lost *lostSubmission
-	var refused *refusedAfterLoss
 	var silent *noAnswer
 	switch {
-	case errors.As(err, &lost), errors.As(err, &refused):
-		return a.failNext(exitCode(err), err, &api.Next{Kind: api.NextWait, Command: "stormo status"})
-	case ctx.Err() != nil && id == "":
-		return a.fail(model.ExitInfra, errors.New("interrupted before the job was submitted"))
-	case errors.As(err, &silent):
+	case id != "":
+	case ctx.Err() == nil && errors.As(err, &silent):
 		// Nothing was submitted: running here cannot run the job twice.
 		switch {
 		case c.cfg.Fallback == fallbackNever:
@@ -206,20 +220,77 @@ func (a *App) start(ctx context.Context, w work, o runOptions) int {
 		}
 		a.notice("%v; running on this machine", err)
 		return a.runLocal(ctx, w, o)
-	case err != nil:
-		return a.fail(exitCode(err), err)
+	case ctx.Err() != nil && !unsure(err):
+		return a.fail(model.ExitInfra, errors.New("interrupted before the job was submitted"))
+	default:
+		return a.notSubmitted(err)
 	}
-	if existed {
-		a.notice("job %s: same job already active, attached", id)
-	} else {
-		a.notice("job %s: %s queued", id, w.name)
-	}
+	a.submitted(id, w.name, existed)
 	if o.detach {
 		v, _ := c.job(ctx, id) // to show more than the id, if there is more
 		return a.unfinished(id, v)
 	}
 	// Already said: queued.
 	return a.follow(ctx, c, id, o.follow, "job "+id+": queued", !existed)
+}
+
+func (a *App) submitted(id, name string, existed bool) {
+	if existed {
+		a.notice("job %s: same job already active, attached", id)
+	} else {
+		a.notice("job %s: %s queued", id, name)
+	}
+}
+
+// lateUpload means that the time to wait was over before the code had arrived.
+type lateUpload struct{ after time.Duration }
+
+func (e *lateUpload) Error() string {
+	return fmt.Sprintf("the upload of the code is not over after %s, and no job exists yet: what has arrived is not sent again", e.after)
+}
+
+// sendCode stores the code of w on the coordinator, within the time to wait.
+func (a *App) sendCode(ctx context.Context, c *client, w *work) (err error) {
+	limited, cancel := a.transferTime(ctx)
+	defer cancel()
+	w.snapshotID, err = a.upload(limited, c, *w)
+	if err != nil && ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+		return &lateUpload{time.Since(a.began).Round(time.Second)}
+	}
+	return err
+}
+
+// send submits a job whose code the coordinator has. existed means that it was
+// there already, active, and this command only attaches to it.
+func (a *App) send(ctx context.Context, c *client, w work, o runOptions) (id string, existed bool, err error) {
+	commit, dirty := w.tree()
+	return a.submit(ctx, c, api.SubmitRequest{
+		Project: w.Name, Name: w.name, SnapshotID: w.snapshotID, Setup: w.Setup, ForcedNode: o.node,
+		Source: a.source(w.project), IdempotencyKey: newKey(), Spec: w.job, Fresh: o.fresh,
+		Commit: commit, Dirty: dirty, Only: w.only,
+	})
+}
+
+// unsure tells whether the job may be there although err says that it is not.
+func unsure(err error) bool {
+	var lost *lostSubmission
+	var refused *refusedAfterLoss
+	return errors.As(err, &lost) || errors.As(err, &refused)
+}
+
+// notSubmitted ends a command for an error of sendCode or send.
+func (a *App) notSubmitted(err error) int {
+	var late *lateUpload
+	switch {
+	case errors.As(err, &late):
+		return a.failNext(model.ExitRunning, err, &api.Next{Kind: api.NextWait, Command: a.again})
+	case unsure(err):
+		return a.failNext(exitCode(err), err, &api.Next{Kind: api.NextWait, Command: "stormo status"})
+	case noRoom(err):
+		// To try again does not help.
+		return a.failNext(exitCode(err), err, &api.Next{Kind: api.NextAsk, Command: a.again})
+	}
+	return a.fail(exitCode(err), err)
 }
 
 func newKey() string {
@@ -255,7 +326,11 @@ func (a *App) upload(ctx context.Context, c *client, w work) (string, error) {
 	}
 	a.notice("uploading %s", model.Count(len(snap.Missing), "file"))
 	for left := snap.Missing; len(left) > 0; {
-		n, err := c.uploadStream(ctx, root, files, left)
+		n := 0
+		err := patient(ctx, func() (err error) {
+			n, err = c.uploadStream(ctx, root, files, left)
+			return err
+		})
 		if err == nil {
 			left = left[n:]
 			continue
@@ -300,7 +375,7 @@ func (c *client) uploadStream(ctx context.Context, root *os.Root, files map[stri
 		_ = w.CloseWithError(err)
 		written <- err
 	}()
-	res, err := c.do(ctx, "POST", "/v1/blobs", s.Reader(body))
+	res, err := c.once(ctx, "POST", "/v1/blobs", s.Reader(body))
 	_ = body.Close() // refused halfway: nobody reads the rest
 	var broken *refusal
 	if errors.As(<-written, &broken) {
@@ -410,6 +485,12 @@ func (a *App) wait(ctx context.Context, name string, args []string) int {
 		return code
 	}
 	id := pos[0]
+	if len(pos) > 1 && name == "attach" {
+		return a.onlyOne(name, id)
+	}
+	if len(pos) > 1 {
+		return a.waitSeveral(ctx, pos)
+	}
 	if !jobID.MatchString(id) {
 		return a.unknownJob(id)
 	}
@@ -441,15 +522,29 @@ func unknown(err error) bool {
 	return errors.As(err, &no) && no.status == http.StatusNotFound && !no.foreign
 }
 
+// noRoom tells whether the disk of the coordinator is full, or nearly.
+func noRoom(err error) bool {
+	var no *refusal
+	return errors.As(err, &no) && no.status == http.StatusInsufficientStorage && !no.foreign
+}
+
 func (c *client) job(ctx context.Context, id string) (v api.JobView, err error) {
 	err = c.call(ctx, callLimit, "GET", "/v1/jobs/"+id, nil, &v)
 	if err == nil && v.Job.ID != id {
 		err = &refusal{code: model.ExitConfig, message: fmt.Sprintf(
 			"%s answered about another job than %s: check the URL in %s", c.cfg.Coordinator, id, c.source)}
 	}
+	// Any other word would count as the end of the job.
+	if err == nil && !v.Job.State.Known() {
+		return api.JobView{}, &refusal{code: model.ExitConfig, message: fmt.Sprintf(
+			"%s gave job %s a state that this stormo does not know: update the older of the two", c.cfg.Coordinator, id)}
+	}
+	// Whatever the node or the coordinator says: only some tests were asked for.
+	v.Job.Outcome.Partial = v.Job.Outcome.Partial || len(v.Job.Only) > 0 && v.Job.State.Final()
 	// An earlier coordinator does not bound what nodes say. What to do is only for
 	// the command line to say.
 	v.Job.Outcome.Bound()
+	plainJob(&v.Job)
 	v.Next, v.Check = nil, nil
 	if v.Comparison != nil {
 		v.Comparison.Command = ""
@@ -736,6 +831,9 @@ func (a *App) results(ctx context.Context, name string, args []string) int {
 		return code
 	}
 	id := pos[0]
+	if len(pos) > 1 {
+		return a.onlyOne(name, id)
+	}
 	if !jobID.MatchString(id) {
 		return a.unknownJob(id)
 	}
@@ -759,25 +857,39 @@ func (a *App) results(ctx context.Context, name string, args []string) int {
 	return a.conclude(ctx, c, v)
 }
 
+// cancel does all it can with each id, and ends with the worst exit code.
 func (a *App) cancel(ctx context.Context, name string, args []string) int {
-	pos, code, done := a.parse(flags(name), args, 1)
+	ids, code, done := a.parse(flags(name), args, some)
 	if done {
 		return code
 	}
-	id := pos[0]
-	if !jobID.MatchString(id) {
-		return a.unknownJob(id)
+	var c *client
+	worst := model.ExitOK
+	for _, id := range ids {
+		switch {
+		case !jobID.MatchString(id):
+			code = a.unknownJob(id)
+		case strings.HasPrefix(id, localPrefix):
+			code = a.fail(model.ExitConfig, fmt.Errorf("%s runs without the coordinator: stop it with Ctrl-C where it runs", id))
+		default:
+			if c == nil {
+				var ok bool
+				if c, ok = a.client(); !ok {
+					return model.ExitConfig
+				}
+			}
+			code = model.ExitOK
+			if err := c.call(ctx, callLimit, "POST", "/v1/jobs/"+id+"/cancel", nil, nil); err != nil {
+				var no *refusal
+				if !errors.As(err, &no) { // what did not arrive does not say which job
+					err = fmt.Errorf("job %s: %w", id, err)
+				}
+				code = a.failJob(err)
+			} else {
+				fmt.Fprintf(a.Stdout, "job %s: cancel requested\n", id)
+			}
+		}
+		worst = max(worst, code)
 	}
-	if strings.HasPrefix(id, localPrefix) {
-		return a.fail(model.ExitConfig, fmt.Errorf("%s runs without the coordinator: stop it with Ctrl-C where it runs", id))
-	}
-	c, ok := a.client()
-	if !ok {
-		return model.ExitConfig
-	}
-	if err := c.call(ctx, callLimit, "POST", "/v1/jobs/"+id+"/cancel", nil, nil); err != nil {
-		return a.failJob(err)
-	}
-	fmt.Fprintf(a.Stdout, "job %s: cancel requested\n", id)
-	return model.ExitOK
+	return worst
 }

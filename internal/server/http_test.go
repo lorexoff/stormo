@@ -387,7 +387,11 @@ func TestDrainAndResume(t *testing.T) {
 	if a := e.tryPoll("n1"); a != nil {
 		t.Fatalf("drained node got %+v", a)
 	}
-	e.want(204, e.call(apiToken, "POST", "/v1/nodes/n1/resume", nil))
+	for _, drained := range []bool{true, false} { // the second time there is nothing to give back
+		if r := into[api.ResumeResponse](t, e.want(200, e.call(apiToken, "POST", "/v1/nodes/n1/resume", nil))); r.Drained != drained || !r.Seen || r.Only != nil {
+			t.Errorf("%+v, want drained %v", r, drained)
+		}
+	}
 	if nodes := into[api.Status](t, e.want(200, e.call(apiToken, "GET", "/v1/status", nil))).Nodes; len(nodes) != 1 || nodes[0].Drained {
 		t.Fatalf("got %+v", nodes)
 	}

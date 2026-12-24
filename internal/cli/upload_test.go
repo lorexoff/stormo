@@ -130,6 +130,32 @@ func TestRefusedUploadSaysWhy(t *testing.T) {
 	}
 }
 
+// A full disk is for a person to solve: the command ends, tries no more and does
+// not run the job here.
+func TestNoRoomOnTheCoordinator(t *testing.T) {
+	for _, path := range []string{"/v1/snapshots", "/v1/blobs"} {
+		w := newWorld(t)
+		w.agent("n1")
+		w.setIntercept(func(rw http.ResponseWriter, r *http.Request, real http.Handler) {
+			if r.URL.Path != path {
+				real.ServeHTTP(rw, r)
+				return
+			}
+			rw.Header().Set(api.HeaderProtocol, "1")
+			rw.WriteHeader(http.StatusInsufficientStorage)
+			_, _ = io.WriteString(rw, `{"error":"the disk of the coordinator is nearly full","exit_code":2}`)
+		})
+		w.want(model.ExitInfra, "run", "lint")
+		contains(t, w.errs.String(), "nearly full", "next: ask the person, then: stormo run lint")
+		if n := w.count("POST " + path); n != 1 {
+			t.Errorf("%s: %d requests", path, n)
+		}
+		if w.count("POST /v1/jobs") != 0 || strings.Contains(w.errs.String(), "running on this machine") {
+			t.Errorf("%s: went on: %s", path, w.errs)
+		}
+	}
+}
+
 func TestFileChangedDuringTheUpload(t *testing.T) {
 	for name, change := range map[string]func(path string) error{
 		"longer":  func(p string) error { return os.WriteFile(p, []byte("much longer"), 0o644) },

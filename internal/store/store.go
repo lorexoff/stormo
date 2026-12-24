@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,7 @@ var (
 	ErrExists    = errors.New("already exists")
 	ErrNotQueued = errors.New("job is not waiting for a node")
 	ErrLeaseLost = errors.New("lease is no longer valid")
+	ErrTooMany   = errors.New("too many unfinished jobs")
 )
 
 // Clock tells the time; tests control it.
@@ -135,7 +137,8 @@ type txn struct {
 	counts []func(*Counters)
 }
 
-// write runs fn in an immediate transaction, after correcting for clock jumps.
+// write runs fn in an immediate transaction, after correcting for clock jumps. An
+// access that was revoked writes nothing any more: that is ErrRevoked.
 // The clock is read once the transaction holds the lock, so times never go
 // back between one write and the next unless the clock itself does.
 func (s *Store) write(ctx context.Context, fn func(*txn) error) error {
@@ -151,6 +154,16 @@ func (s *Store) write(ctx context.Context, fn func(*txn) error) error {
 	t := &txn{Tx: tx, ctx: whole, now: s.now(), who: "coordinator"}
 	if who, ok := ctx.Value(actor{}).(string); ok {
 		t.who = who
+	}
+	// It was valid when the request came, and can have waited for this transaction.
+	if name, ok := strings.CutPrefix(t.who, "access:"); ok {
+		revoked, err := collect(ctx, t, scanString, `SELECT name FROM accesses WHERE name = ? AND revoked != 0`, name)
+		if err != nil {
+			return err
+		}
+		if len(revoked) > 0 {
+			return ErrRevoked
+		}
 	}
 	if err := t.correctClock(); err != nil {
 		return err

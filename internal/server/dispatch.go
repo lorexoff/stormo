@@ -190,9 +190,9 @@ func (c *Core) Tick(ctx context.Context) error {
 	return errors.Join(c.store.Sweep(ctx), c.noteAccesses(ctx, false), c.Dispatch(ctx))
 }
 
-// Dispatch looks once at every queued job, oldest first, and gives out those
-// that a waiting node can take. A job that fails is logged and looked at again
-// in the next pass, at the latest at the next tick.
+// Dispatch looks once at every queued job, in the order of sched.Turns, and gives
+// out those that a waiting node can take. A job that fails is logged and looked at
+// again in the next pass, at the latest at the next tick.
 func (c *Core) Dispatch(ctx context.Context) error {
 	c.pass.Lock()
 	defer c.pass.Unlock()
@@ -209,7 +209,16 @@ func (c *Core) Dispatch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, j := range jobs {
+	left, narrow := make([]int, len(jobs)), make([]bool, len(jobs))
+	for i, j := range jobs {
+		left[i], narrow[i] = i, sched.Narrow(j, nodes)
+	}
+	for sorted := -1; len(left) > 0; left = left[1:] {
+		if c.turns.Last != sorted { // at the start, and after each assignment
+			c.turns.Order(jobs, narrow, left)
+			sorted = c.turns.Last
+		}
+		j := jobs[left[0]]
 		if err := c.place(ctx, j, nodes, since); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -221,9 +230,9 @@ func (c *Core) Dispatch(ctx context.Context) error {
 }
 
 // place assigns a job, gives it up or records why it waits. It counts an
-// assigned job in nodes, for the jobs after it. since is Core.registrations as it
-// was when nodes were read: what they say of a node replaced after that is of
-// another machine.
+// assigned job in nodes and in the turns, for the jobs after it. since is
+// Core.registrations as it was when nodes were read: what they say of a node
+// replaced after that is of another machine.
 func (c *Core) place(ctx context.Context, j model.Job, nodes []model.Node, since uint64) error {
 	current := func(nodeID string) bool { return c.check(caller{node: nodeID, since: since}) == nil }
 	ready := func(nodeID string) bool { return c.ready(nodeID) && current(nodeID) }
@@ -247,6 +256,7 @@ func (c *Core) place(ctx context.Context, j model.Job, nodes []model.Node, since
 				if nodes[i].ID != d.NodeID {
 					continue
 				}
+				c.turns.Served(j, nodes[i])
 				if j.Spec.Weight == config.WeightLight {
 					nodes[i].Light++
 				} else {

@@ -10,6 +10,7 @@ func TestValidate(t *testing.T) {
 	ok := Manifest{Entries: []Entry{
 		{Path: "a/b", SHA256: sha},
 		{Path: "a/c", Link: "b"},
+		{Path: strings.Repeat("d", 4096), Link: strings.Repeat("b", 4096)},
 	}}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
@@ -29,6 +30,9 @@ func TestValidate(t *testing.T) {
 		"path as hash":   {{Path: "a", SHA256: "../../" + strings.Repeat("a", 58)}},
 		"invalid utf-8":  {{Path: "a\xff", SHA256: sha}},
 		"invalid target": {{Path: "a", Link: "b\xff"}},
+		"long path":      {{Path: strings.Repeat("a", 4097), SHA256: sha}},
+		"long target":    {{Path: "a", Link: strings.Repeat("b", 4097)}},
+		"long hash":      {{Path: "a", Link: "b", SHA256: strings.Repeat("a", 65)}},
 	} {
 		if err := (Manifest{Entries: entries}).Validate(); err == nil {
 			t.Errorf("%s: accepted", name)

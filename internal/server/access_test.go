@@ -142,7 +142,7 @@ func TestJobsArePerAccess(t *testing.T) {
 	e := newHTTPEnv(t, "n1")
 	alice, bob, eve := e.access("alice", model.RoleUser, 0), e.access("bob", model.RoleUser, 0), e.access("eve", model.RoleViewer, 0)
 	req := e.request("test")
-	req.IdempotencyKey, req.Source = "the-same", "folder"
+	req.IdempotencyKey, req.Source = sha("the-same")[:32], sha("folder")[:32]
 	submit := func(token string) api.SubmitResponse {
 		t.Helper()
 		return into[api.SubmitResponse](t, e.want(200, e.call(token, "POST", "/v1/jobs", req)))
@@ -180,7 +180,7 @@ func TestJobsArePerAccess(t *testing.T) {
 	if e.job(id).Job.State != model.JobSucceeded {
 		t.Fatal("the oldest job did not run first")
 	}
-	const last = "/v1/last-run?project=example&name=test&source=folder"
+	last := "/v1/last-run?project=example&name=test&source=" + req.Source
 	if j := into[model.Job](t, e.want(200, e.call(owner, "GET", last, nil))); j.ID != id {
 		t.Errorf("last run %s", j.ID)
 	}

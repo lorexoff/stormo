@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lorexoff/stormo/internal/config"
@@ -33,6 +36,44 @@ var (
 // accessKey names an access in the audit log and in Core.revoked. No node can
 // have such a name.
 func accessKey(name string) string { return "access:" + name }
+
+// open counts a request of an access, by its accessKey, or of a node, until leave
+// is called.
+func (c *Core) open(who string) (leave func(), err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.requests[who] >= c.maxOpen {
+		return nil, fmt.Errorf("%w: %d of %s are open, which is the most: try again in a moment", errBusy, c.maxOpen, strings.Replace(who, ":", " ", 1)) // access:ana
+	}
+	c.requests[who]++
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.requests[who]--; c.requests[who] == 0 {
+			delete(c.requests, who)
+		}
+	}, nil
+}
+
+// hold waits for one of the places for manifests that go by key, as long as a
+// request for one can last. Call leave when the manifest is no longer in memory.
+func (c *Core) hold(ctx context.Context, key string, of int) (leave func(), err error) {
+	c.mu.Lock()
+	places := c.manifests[key]
+	if places == nil {
+		places = make(chan struct{}, of)
+		c.manifests[key] = places
+	}
+	c.mu.Unlock()
+	select {
+	case places <- struct{}{}:
+		return func() { <-places }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(2 * c.bodyWait):
+		return nil, fmt.Errorf("%w: uploads that came before (%s) do not go on: try again in a moment", errBusy, key)
+	}
+}
 
 // visit is an open request of a client.
 type visit struct {
@@ -101,13 +142,31 @@ func addAccess(ctx context.Context, s *store.Store, name string, role model.Role
 	token = hex.EncodeToString(b)
 	err = s.AddAccess(ctx, name, hash([]byte(token)), role, validity)
 	if errors.Is(err, store.ErrExists) {
-		err = fmt.Errorf("access %s: %w: choose another name; one is never given twice, not even after it is revoked, "+
-			"because jobs and the audit log go by it", name, err)
+		err = fmt.Errorf("access %s: %w: a name is never given twice, not even after it is revoked, "+
+			"because jobs and the audit log go by it; choose another name%s", name, err, nextName(ctx, s, name))
 	}
 	return token, err
 }
 
-// RevokeAccess ends an access and its open requests.
+// nextName proposes, after a used name, the next free one of the same person.
+func nextName(ctx context.Context, s *store.Store, used string) string {
+	all, err := s.Accesses(ctx)
+	if err != nil {
+		return ""
+	}
+	person := model.Person(used)
+	for n := 2; ; n++ {
+		name := person + "." + strconv.Itoa(n)
+		if !slices.ContainsFunc(all, func(a model.Access) bool { return a.Name == name }) {
+			if !config.ValidName(name) {
+				return "" // too long
+			}
+			return fmt.Sprintf(", such as %s for the same person: \"--only %s\" covers it", name, person)
+		}
+	}
+}
+
+// RevokeAccess ends an access, its open requests and its jobs.
 func (c *Core) RevokeAccess(ctx context.Context, name string) (store.Revoked, error) {
 	r, err := c.store.RevokeAccess(ctx, name)
 	if errors.Is(err, store.ErrLastAdmin) {
@@ -116,7 +175,10 @@ func (c *Core) RevokeAccess(ctx context.Context, name string) (store.Revoked, er
 	if err != nil {
 		return r, fmt.Errorf("access %q: %w", name, err)
 	}
-	c.log.Info("access revoked", "access", name, "invitations", r.Invitations)
+	c.log.Info("access revoked", "access", name, "invitations", r.Invitations, "jobs", len(r.Jobs))
+	if len(r.Jobs) > 0 {
+		c.signal()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.revocations++
@@ -141,7 +203,8 @@ func Recover(ctx context.Context, dataDir, name string, role model.Role, validit
 	return token, errors.Join(err, s.Close())
 }
 
-// cancelAs is Cancel for a client: only an admin cancels the jobs of others.
+// cancelAs is Cancel for a client: only an admin cancels the jobs of others, which
+// are those of accesses that its own does not cover.
 func (c *Core) cancelAs(ctx context.Context, who model.Access, jobID string) error {
 	if who.Role.Allows(model.RoleAdmin) {
 		return c.Cancel(ctx, jobID)
@@ -152,7 +215,7 @@ func (c *Core) cancelAs(ctx context.Context, who model.Access, jobID string) err
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: job %s was submitted by access %s: only that one or an admin can cancel it", errForbidden, jobID, j.Submitter)
+		return fmt.Errorf("%w: job %s was submitted by access %s: only that one, an access whose name covers it or an admin can cancel it", errForbidden, jobID, j.Submitter)
 	}
 	if err != nil {
 		return fmt.Errorf("job %q: %w", jobID, err)
@@ -266,6 +329,11 @@ func (h *handler) allow(least model.Role, limit int64, serve clientFunc) func(ht
 
 // visit serves a request that ends if its access does.
 func (h *handler) visit(w http.ResponseWriter, r *http.Request, a model.Access, since uint64, limit int64, serve clientFunc) error {
+	done, err := h.open(accessKey(a.Name))
+	if err != nil {
+		return err
+	}
+	defer done()
 	ctx, cancel := context.WithCancelCause(store.As(r.Context(), accessKey(a.Name)))
 	defer cancel(nil)
 	conn := http.NewResponseController(w) // without a network it has no deadlines
@@ -280,13 +348,17 @@ func (h *handler) visit(w http.ResponseWriter, r *http.Request, a model.Access, 
 	}
 	defer leave()
 	r = r.WithContext(ctx)
-	if err = limitBody(w, r, limit); err == nil {
+	if err = h.receive(w, r, limit); err == nil {
 		err = ended(ctx) // the client decides how long the body takes
 	}
 	if err == nil {
 		err = serve(w, r, a)
 	}
-	if why := ended(ctx); err != nil && why != nil {
+	why := ended(ctx)
+	if errors.Is(err, store.ErrRevoked) {
+		why = errAccessRevoked // the database knew first
+	}
+	if err != nil && why != nil {
 		w.Header().Set("Connection", "close") // cut as it is, it cannot serve another request
 		return why
 	}

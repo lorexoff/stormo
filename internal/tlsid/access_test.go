@@ -1,6 +1,7 @@
 package tlsid
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -8,12 +9,14 @@ import (
 func TestAccessRoundTrip(t *testing.T) {
 	fingerprint := "sha256:" + strings.Repeat("0f", 32)
 	for _, a := range []Access{
-		{"192.0.2.1:7711", fingerprint, "", "abc"},
-		{"192.0.2.1:7711", fingerprint, "n1", "abc"},
-		{"build.example.com:443", "", "", "abc"},
-		{"[2001:db8::1]:7711", fingerprint, "n1", "abc"},
-		{"[fe80::1%en0]:7711", fingerprint, "n1", "abc"},
-		{"h:1", fingerprint, "", `a#b?c%2F/d&e"+é`}, // users can choose their API token
+		{"192.0.2.1:7711", fingerprint, "", "abc", ""},
+		{"192.0.2.1:7711", fingerprint, "n1", "abc", ""},
+		{"192.0.2.1:7711", fingerprint, "n1", "abc", "ana,bob.2"},
+		{"build.example.com:443", "", "n1", "abc", "ana"},
+		{"build.example.com:443", "", "", "abc", ""},
+		{"[2001:db8::1]:7711", fingerprint, "n1", "abc", ""},
+		{"[fe80::1%en0]:7711", fingerprint, "n1", "abc", ""},
+		{"h:1", fingerprint, "", `a#b?c%2F/d&e"+é`, ""}, // users can choose their API token
 	} {
 		got, err := ParseAccess(" " + a.String() + "\n")
 		if err != nil || got != a {
@@ -21,8 +24,29 @@ func TestAccessRoundTrip(t *testing.T) {
 		}
 	}
 	want := "stormo://192.0.2.1:7711/n1?fp=" + fingerprint[7:] + "#abc"
-	if got := (Access{"192.0.2.1:7711", fingerprint, "n1", "abc"}).String(); got != want {
+	if got := (Access{"192.0.2.1:7711", fingerprint, "n1", "abc", ""}).String(); got != want {
 		t.Errorf("got %s", got)
+	}
+	want = "stormo://192.0.2.1:7711/n1?fp=" + fingerprint[7:] + "&only=ana,bob#abc"
+	if got := (Access{"192.0.2.1:7711", fingerprint, "n1", "abc", "ana,bob"}).String(); got != want {
+		t.Errorf("got %s", got)
+	}
+	if a, err := ParseAccess(strings.Replace(want, "ana,bob", "bob,ana,bob", 1)); err != nil || a.Only != "ana,bob" {
+		t.Errorf("%+v, %v", a, err)
+	}
+}
+
+// A longer list is one that no coordinator takes.
+func TestOnlyHasAHundredNamesAtMost(t *testing.T) {
+	names := []string{}
+	for i := range 100 {
+		names = append(names, fmt.Sprintf("ana%d", i))
+	}
+	if got, err := ParseOnly(strings.Join(names, ",") + ",ana0"); err != nil || len(got) != 100 {
+		t.Errorf("%d names, %v", len(got), err)
+	}
+	if _, err := ParseOnly(strings.Join(names, ",") + ",bob"); err == nil || !strings.Contains(err.Error(), "100") {
+		t.Errorf("101 names: %v", err)
 	}
 }
 
@@ -38,6 +62,9 @@ func TestParseAccessNeverRepeatsTheSecret(t *testing.T) {
 		"stormo://h:1/?fp=12#" + secret, "stormo://h:1/?fp=#" + secret, "stormo://h:1/" + fp + "&x=1#" + secret,
 		"stormo://h:1/" + fp + "&fp=1#" + secret, "stormo://h:1/?fp=%zz#" + secret, "stormo://h:1/" + fp + "#" + secret + "%0A",
 		"stormo://h:1/" + fp + "#" + secret + "%20x", "stormo://h:1/" + fp + "#" + secret + "%zz", "stormo://h:1/" + fp + "#" + secret + "\x01",
+		// Whose jobs a node takes: in the string of a node, once, valid names.
+		"stormo://h:1/" + fp + "&only=ana#" + secret, "stormo://h:1/n1" + fp + "&only=#" + secret, "stormo://h:1/n1" + fp + "&only=ana,#" + secret,
+		"stormo://h:1/n1" + fp + "&only=Ana#" + secret, "stormo://h:1/n1" + fp + "&only=ana&only=bob#" + secret, "stormo://h:1/n1" + fp + "&onlyx=ana#" + secret,
 	} {
 		a, err := ParseAccess(s)
 		if err == nil {

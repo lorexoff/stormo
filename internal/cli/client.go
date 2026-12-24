@@ -32,6 +32,7 @@ const (
 	callLimit     = 10 * time.Second
 	manifestLimit = time.Minute
 	stallLimit    = 30 * time.Second // without progress, for transfers of any size
+	busyLimit     = 30 * time.Second // for a coordinator that has too many requests of this access
 
 	fallbackLocal = "local"
 	fallbackNever = "never"
@@ -246,8 +247,31 @@ func exitCode(err error) int {
 	return model.ExitInfra
 }
 
+// patient calls f again while the coordinator says that too many requests of this
+// access are open.
+func patient(ctx context.Context, f func() error) error {
+	wait := 100 * time.Millisecond
+	for start := time.Now(); ; wait = min(2*wait, 2*time.Second) {
+		err := f()
+		var no *refusal
+		if !errors.As(err, &no) || no.foreign || no.status != http.StatusTooManyRequests ||
+			time.Since(start) >= busyLimit || !sleep(ctx, wait) {
+			return err
+		}
+	}
+}
+
 // do sends a request. Without an error the caller closes the body.
-func (c *client) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+func (c *client) do(ctx context.Context, method, path string, body []byte) (res *http.Response, err error) {
+	err = patient(ctx, func() error {
+		res, err = c.once(ctx, method, path, bytes.NewReader(body)) //nolint:bodyclose // the caller does
+		return err
+	})
+	return res, err
+}
+
+// once is do for a body that cannot be sent again.
+func (c *client) once(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.cfg.Coordinator+path, body) //nolint:gosec // G704: the user chooses the coordinator
 	if err != nil {
 		return nil, &refusal{code: model.ExitConfig, message: err.Error()}
@@ -292,13 +316,12 @@ func (c *client) do(ctx context.Context, method, path string, body io.Reader) (*
 func (c *client) call(ctx context.Context, limit time.Duration, method, path string, in, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	var body io.Reader
+	var body []byte
 	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
 			return &refusal{code: model.ExitConfig, message: err.Error()}
 		}
-		body = bytes.NewReader(b)
 	}
 	res, err := c.do(ctx, method, path, body)
 	if err != nil {

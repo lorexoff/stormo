@@ -200,6 +200,7 @@ func TestServiceRefusals(t *testing.T) {
 		{"service"}, {"service", "install"}, {"service", "install", "nope"}, {"service", "nope", "agent"},
 		{"service", "status", "agent"}, {"service", "install", "agent", "--max-jobs", "2"},
 		{"service", "uninstall", "agent", "--", "x"},
+		{"service", "restart"}, {"service", "restart", "nope"}, {"service", "restart", "agent", "--", "x"},
 		{"service", "install", "agent", "--", "--join", "stormo://h:1/n?fp=a#s3cret"},
 		{"service", "install", "agent", "--", "--join=s3cret"}, {"service", "install", "agent", "--", "--join", "-"},
 		{"service", "install", "agent", "--", "stormo://h:1/n?fp=a#s3cret"},
@@ -295,7 +296,7 @@ func TestServiceOfAnotherHome(t *testing.T) {
 			write(t, filepath.Join(fake, "calls"), "", 0o600)
 			l.want(model.ExitOK, "service", "status")
 			contains(t, l.out.String(), "agent: running", "home: "+first+"\n", filepath.Join(first, "logs", "agent.log"))
-			for _, args := range [][]string{{"service", "install", "agent"}, {"service", "uninstall", "agent"}} {
+			for _, args := range [][]string{{"service", "install", "agent"}, {"service", "uninstall", "agent"}, {"service", "restart", "agent"}} {
 				l.want(model.ExitConfig, args...)
 				contains(t, l.errs.String(), "STORMO_HOME="+first)
 			}
@@ -462,7 +463,7 @@ func TestServiceKeepsEveryOption(t *testing.T) {
 	given := map[string]string{
 		"listen": ":7711", "data": "/srv/stormo", "url": "build.example.com:7711", "tls-cert": "/srv/c.pem", "tls-key": "/srv/k.pem",
 		"keep-snapshots": "7d", "keep-files": "36h", "keep-history": "90d",
-		"join": "-", "max-jobs": "2", "path-extra": "/opt/bin", "min-free-disk": "20", "max-load": "0.7", "min-free-memory": "25", "power": "require",
+		"join": "-", "max-jobs": "2", "path-extra": "/opt/bin", "min-free-disk": "20", "max-load": "0.7", "min-free-memory": "25", "only": "ana,bob", "power": "require",
 	}
 	server, _ := l.app.serverFlags("server")
 	agent, _ := l.app.agentFlags("agent")
@@ -473,6 +474,95 @@ func TestServiceKeepsEveryOption(t *testing.T) {
 			}
 			if got := f.Value.String(); got != given[f.Name] || got == "" {
 				t.Errorf("--%s: given %q, the service gets %q", f.Name, given[f.Name], got)
+			}
+		})
+	}
+}
+
+// The file holds the options of the service: a restart must not write it.
+func TestServiceRestartKeepsTheFile(t *testing.T) {
+	for goos, c := range map[string]struct{ file, start string }{
+		"darwin": {"Library/LaunchAgents/io.github.lorexoff.stormo.server.plist", "launchctl bootstrap gui/"},
+		"linux":  {".config/systemd/user/stormo-server.service", "systemctl --user restart stormo-server.service"},
+	} {
+		t.Run(goos, func(t *testing.T) {
+			l, userHome, fake := newService(t, goos)
+			t.Setenv("FAKE_LOG", filepath.Join(l.app.Home, "logs", "server.log"))
+			file := filepath.Join(userHome, c.file)
+			l.want(model.ExitConfig, "service", "restart", "server")
+			contains(t, l.errs.String(), "not installed", "stormo service install server")
+			if _, err := os.Stat(filepath.Join(fake, "calls")); !os.IsNotExist(err) {
+				t.Errorf("a service tool was called: %v", err)
+			}
+
+			l.want(model.ExitOK, "service", "install", "server", "--", "--listen", ":7711", "--url", "build.example.com:7711")
+			// Edited by hand, so that writing it again would show.
+			before := readFile(t, file) + "\n"
+			write(t, file, before, 0o600)
+			write(t, filepath.Join(fake, "calls"), "", 0o600)
+			l.want(model.ExitOK, "service", "restart", "server")
+			contains(t, l.errs.String(), "is running")
+			if got := readFile(t, file); got != before {
+				t.Errorf("the file was written:\n%s", got)
+			}
+			calls := readFile(t, filepath.Join(fake, "calls"))
+			contains(t, calls, c.start)
+			if goos == "darwin" { // stopped, and gone, before the start
+				contains(t, calls, "launchctl bootout gui/", "launchctl print gui/")
+				if strings.Index(calls, "bootout") > strings.Index(calls, "bootstrap") {
+					t.Errorf("not stopped before the start:\n%s", calls)
+				}
+			}
+
+			log := filepath.Join(l.app.Home, "logs", "server.log")
+			write(t, log, "older run\n", 0o600)
+			write(t, filepath.Join(fake, "crash"), "stormo: address in use\n", 0o600)
+			l.want(model.ExitInfra, "service", "restart", "server")
+			contains(t, l.errs.String(), "does not stay up", "stormo service status", log, "stormo: address in use")
+			// Uninstalling would lose the options.
+			if strings.Contains(l.errs.String(), "older run") || strings.Contains(l.errs.String(), "uninstall") {
+				t.Errorf("wrong advice or old lines:\n%s", l.errs)
+			}
+			if got := readFile(t, file); got != before {
+				t.Errorf("the file was written:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestServiceRestartSaysWhichProgramStarts(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			l, userHome, fake := newService(t, goos)
+			installed, _ := serviceExecutable()
+			l.want(model.ExitOK, "service", "install", "agent")
+
+			// A link to the same program is the same program.
+			link := filepath.Join(t.TempDir(), "stormo")
+			if err := os.Symlink(installed, link); err != nil {
+				t.Fatal(err)
+			}
+			serviceExecutable = func() (string, error) { return link, nil }
+			l.want(model.ExitOK, "service", "restart", "agent")
+			if strings.Contains(l.errs.String(), installed) {
+				t.Errorf("warned for the same program:\n%s", l.errs)
+			}
+
+			other := filepath.Join(userHome, "new", "stormo")
+			write(t, other, "", 0o700)
+			serviceExecutable = func() (string, error) { return other, nil }
+			l.want(model.ExitOK, "service", "restart", "agent")
+			contains(t, l.errs.String(), installed, other, "another version")
+
+			// Stopping what runs when it cannot start again would leave nothing.
+			if err := os.Remove(installed); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(fake, "calls"), "", 0o600)
+			l.want(model.ExitConfig, "service", "restart", "agent")
+			contains(t, l.errs.String(), installed, other, "is not there", "stormo service install agent")
+			if calls := readFile(t, filepath.Join(fake, "calls")); calls != "" {
+				t.Errorf("the service was touched:\n%s", calls)
 			}
 		})
 	}

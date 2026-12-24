@@ -168,7 +168,7 @@ esac
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/poll") && !assigned:
 			assigned = true
-			_ = json.NewEncoder(w).Encode(api.Assignment{Lease: testLease, Job: model.Job{ID: "7", Project: "example"}})
+			_ = json.NewEncoder(w).Encode(api.Assignment{Lease: testLease, Job: model.Job{ID: "7", Project: "example", Submitter: "test"}})
 		case strings.Contains(r.URL.Path, "/snapshots/"):
 			// So slow that the job is running all the time, without a process.
 			for r.Context().Err() == nil {

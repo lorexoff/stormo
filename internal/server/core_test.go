@@ -244,7 +244,8 @@ func TestSubmitWakesWaitingNode(t *testing.T) {
 
 func TestBestNodeGetsTheJob(t *testing.T) {
 	e := newEnv(t, "n1", "n2")
-	e.beat("n2", "example")
+	e.beat("n1", "example", "example@ana") // ready for others than the access of the job
+	e.beat("n2", "example@api")
 	r := e.request("test")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -336,7 +337,7 @@ func TestSnapshotMustBeComplete(t *testing.T) {
 func TestRepeatedSubmitIsNeverRefused(t *testing.T) {
 	e := newEnv(t, "n1")
 	r := e.request("test")
-	r.IdempotencyKey = "once"
+	r.IdempotencyKey = sha("once")[:32]
 	id := e.submit(r)
 	e.must(e.c.RemoveNode(t.Context(), "n1"))
 	e.must(os.RemoveAll(filepath.Join(e.dir, "archive", "blobs")))
@@ -371,7 +372,7 @@ func TestKeyCoversTheWholeRequest(t *testing.T) {
 			t.Errorf("another %s gives the same job", name)
 		}
 	}
-	base.Source = "another worktree"
+	base.Source = sha("another worktree")[:32]
 	if got := e.submit(base); got != id {
 		t.Errorf("same content: job %s, want %s", got, id)
 	}
@@ -837,5 +838,162 @@ func TestPruneRemovesOldLogs(t *testing.T) {
 	e.must(e.c.prune(t.Context()))
 	if has(done) || !has(live) {
 		t.Fatalf("finished %v, live %v", has(done), has(live))
+	}
+}
+
+// A node for some accesses is no node for the others: they are told at once.
+func TestNodeOfSomebodyElseIsRefusedAtSubmit(t *testing.T) {
+	e := newEnv(t, "n1")
+	info := healthy()
+	info.Limits.Only = []string{"ana"}
+	_, err := e.c.Heartbeat(t.Context(), "n1", api.HeartbeatRequest{Info: info})
+	e.must(err)
+	e.refused(e.request("test"), model.ExitNoNode, "only for others: n1")
+	forced := e.request("test")
+	forced.ForcedNode = "n1"
+	e.refused(forced, model.ExitNoNode, "n1: takes only the jobs of ana")
+	if _, err := e.c.Submit(t.Context(), "ana", e.request("test")); err != nil {
+		t.Error(err)
+	}
+}
+
+// from adds a job of an access from a folder.
+func (e *env) from(submitter, source, name string) string {
+	e.t.Helper()
+	r := e.request(name)
+	r.Source = hash([]byte(source))[:32] // as the command names a folder
+	res, err := e.c.Submit(e.t.Context(), submitter, r)
+	e.must(err)
+	return res.ID
+}
+
+// next gives a job to the node, which does it at once, and returns its id.
+func (e *env) next(node string) string {
+	e.t.Helper()
+	lease := e.start(node)
+	a, err := e.c.store.Attempt(e.t.Context(), lease)
+	e.must(err)
+	e.must(e.c.Complete(e.t.Context(), node, lease, model.Outcome{Success: true}))
+	return a.JobID
+}
+
+func (e *env) order(node string, want ...string) {
+	e.t.Helper()
+	for i, id := range want {
+		if got := e.next(node); got != id {
+			e.t.Fatalf("job %s went as number %d, want %s of %v", got, i+1, id, want)
+		}
+	}
+}
+
+func TestPeopleAndTheirFoldersTakeTurns(t *testing.T) {
+	e := newEnv(t, "n1")
+	a1, a2, a3 := e.from("ana", "a", "1"), e.from("ana", "a", "2"), e.from("ana.agent", "a", "3")
+	b1, a4, b2 := e.from("bob", "b", "4"), e.from("ana.agent", "c", "5"), e.from("bob", "b", "6")
+	e.order("n1", a1, b1, a4, b2, a2, a3)
+}
+
+// After a restart everybody is equal.
+func TestTurnsAreForgottenWithARestart(t *testing.T) {
+	e := newEnv(t, "n1")
+	a1, a2, b1 := e.from("ana", "a", "1"), e.from("ana", "a", "2"), e.from("bob", "b", "3")
+	e.order("n1", a1)
+	e.must(e.c.Close())
+	e.open()
+	e.order("n1", a2, b1)
+}
+
+// Two nodes that ask at the same time are given out in one pass.
+func TestTurnsMoveWithinAPass(t *testing.T) {
+	e := newEnv(t, "n1", "n2")
+	e.from("ana", "a", "1")
+	a2, b1 := e.from("ana", "a", "2"), e.from("bob", "b", "3")
+	got := e.poll(t.Context(), "n1", "n2")
+	e.must(e.c.Dispatch(t.Context()))
+	if one, two := receive(t, got), receive(t, got); one.a == nil || two.a == nil {
+		t.Fatalf("got %+v and %+v", one, two)
+	}
+	if len(e.job(b1).Attempts) != 1 || len(e.job(a2).Attempts) != 0 {
+		t.Error("the second node went to the same person")
+	}
+}
+
+// A job that no node can take now does not use up the turn of its person.
+func TestJobWithoutANodeKeepsTheTurn(t *testing.T) {
+	e := newEnv(t, "n1", "n2")
+	e.beatWith("n2", func(i *model.NodeInfo) { i.OS = []string{"linux"} })
+	e.order("n1", e.from("ana", "a", "0"), e.from("bob", "b", "0")) // now it is ana's turn
+	r := e.request("linux")
+	r.Spec.Needs.OS = []string{"linux"}
+	res, err := e.c.Submit(t.Context(), "ana", r) // n2 does not ask for work
+	e.must(err)
+	b1, b2, a1 := e.from("bob", "b", "1"), e.from("bob", "b", "2"), e.from("ana", "a", "3")
+	for range 3 {
+		e.must(e.c.Dispatch(t.Context()))
+	}
+	e.order("n1", a1, b1, b2)
+	e.order("n2", res.ID)
+}
+
+// Who brings a computer does not pay for it on the common ones.
+func TestOwnComputerCostsNoTurn(t *testing.T) {
+	e := newEnv(t, "ana-mac", "n1")
+	e.beatWith("ana-mac", func(i *model.NodeInfo) { i.Limits.Only = []string{"ana"} })
+	a0, b0 := e.from("ana", "a", "0"), e.from("bob", "b", "0")
+	e.order("n1", a0, b0) // now it is ana's turn
+	a1 := e.from("ana", "a", "1")
+	e.order("ana-mac", a1)
+	b1, a2 := e.from("bob", "b", "1"), e.from("ana", "a", "2")
+	e.order("n1", a2, b1)
+}
+
+// On a node of two people neither waits for ever, although it is not for everybody.
+func TestTurnsOnANodeOfTwoPeople(t *testing.T) {
+	e := newEnv(t, "n1", "shared")
+	e.beatWith("shared", func(i *model.NodeInfo) { i.Limits.Only = []string{"ana", "bob"} })
+	e.order("n1", e.from("bob", "b", "0"), e.from("ana", "a", "0"))
+	e.must(e.c.SetDrained(t.Context(), "n1", true))
+	a1, b1, b2 := e.from("ana", "a", "1"), e.from("bob", "b", "1"), e.from("bob", "b", "2")
+	e.order("shared", b1, a1, b2)
+}
+
+// What only one common computer can run goes before the other jobs of the same
+// person when that one is free, but not before those of others.
+func TestNarrowJobGoesFirstAmongOnesOwn(t *testing.T) {
+	e := newEnv(t, "n1", "n2")
+	e.beatWith("n2", func(i *model.NodeInfo) { i.OS = []string{"linux"} })
+	mac := e.request("mac")
+	mac.Spec.Needs.OS, mac.Source = []string{"macos"}, hash([]byte("new"))[:32]
+	a1, a2, b1 := e.from("ana", "a", "1"), e.from("ana", "a", "2"), e.from("bob", "b", "1")
+	e.order("n1", a1)
+	res, err := e.c.Submit(t.Context(), "ana", mac)
+	e.must(err)
+	e.order("n1", b1, res.ID, a2)
+}
+
+// Two nodes that wait at the same time: the pass counts what it has given.
+func TestOnePassSpreadsTheJobs(t *testing.T) {
+	e := newEnv(t, "n1", "n2")
+	e.beatWith("n1", func(i *model.NodeInfo) { i.CPUs = 8 })
+	e.beatWith("n2", func(i *model.NodeInfo) { i.CPUs = 12 })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	got := e.poll(ctx, "n1", "n2")
+	var ids []string
+	for _, name := range []string{"one", "two"} {
+		r := e.request(name)
+		r.Spec.Weight = config.WeightLight
+		ids = append(ids, e.submit(r))
+	}
+	e.must(e.c.Dispatch(t.Context()))
+	to := map[string]string{}
+	for range 2 {
+		p := receive(t, got)
+		e.must(p.err)
+		to[p.a.Job.ID] = p.node
+	}
+	// The first job goes to the one with the most processors.
+	if to[ids[0]] != "n2" || to[ids[1]] != "n1" {
+		t.Fatalf("%v", to)
 	}
 }

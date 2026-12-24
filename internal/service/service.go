@@ -106,10 +106,28 @@ func (m Manager) Install(ctx context.Context, s Spec) error {
 	if err != nil {
 		return err
 	}
+	return m.start(ctx, s.Role, s.Log, since,
+		fmt.Sprintf("\"stormo service uninstall %s\" removes it", s.Role))
+}
+
+// Restart stops the installed service and starts it again: its file, which holds
+// its options, is not written. log is where it writes.
+func (m Manager) Restart(ctx context.Context, role, log string) error {
+	since, err := prepareLog(log)
+	if err != nil {
+		return err
+	}
+	return m.start(ctx, role, log, since, "\"stormo service status\" tells its state")
+}
+
+// start stops what runs of the service, waiting for it to be over, starts it and
+// checks that it is still up after Settle. If not, advice says what to do.
+func (m Manager) start(ctx context.Context, role, log string, since int64, advice string) error {
+	var err error
 	if m.OS == "darwin" {
-		err = m.bootstrap(ctx, s.Role)
+		err = m.bootstrap(ctx, role)
 	} else {
-		err = m.restart(ctx, s.Role)
+		err = m.restart(ctx, role)
 	}
 	if err != nil {
 		return err
@@ -119,10 +137,9 @@ func (m Manager) Install(ctx context.Context, s Spec) error {
 		return ctx.Err()
 	case <-time.After(m.Settle):
 	}
-	if !m.Running(ctx, s.Role) {
+	if !m.Running(ctx, role) {
 		return fmt.Errorf("%s does not stay up. It stays installed and is tried again every %d s; "+
-			"\"stormo service uninstall %s\" removes it. Its log is %s%s",
-			m.Name(s.Role), waitSeconds, s.Role, s.Log, lastLines(s.Log, since))
+			"%s. Its log is %s%s", m.Name(role), waitSeconds, advice, log, lastLines(log, since))
 	}
 	return nil
 }

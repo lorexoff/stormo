@@ -1,13 +1,14 @@
 # The output of `--json`
 
 With `--json`, a command prints one JSON value on stdout; the rest goes to stderr. `run`, `wait`, `attach` and
-`results` print a [job](#job), `status` prints a [status](#status), `token list` the [accesses](#accesses) and `audit`
-the [audit log](#audit-log); any of them prints an [error](#error) when it has no result. `doctor` prints a
-[doctor](#doctor) and `version` a [version](#version). The exit code is the same as without `--json`:
+`results` print a [job](#job), but `run` and `wait` with more than one print [several jobs](#several-jobs). `status`
+prints a [status](#status), `token list` the [accesses](#accesses) and `audit` the [audit log](#audit-log); any of them
+prints an [error](#error) when it has no result. `doctor` prints a [doctor](#doctor) and `version` a
+[version](#version). The exit code is the same as without `--json`:
 
 | Exit code | Meaning |
 |---|---|
-| 0 | the job succeeded |
+| 0 | the job succeeded; with several, every one of them |
 | 1 | the job failed or was cancelled; with `--check`, the result does not hold for this folder |
 | 2 | the machines failed, not the code |
 | 3 | no machine can run the job |
@@ -142,6 +143,21 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `attempts[].expires` | time | | When the node counts as silent |
 | `attempts[].deadline` | time | | When the coordinator gives the attempt up |
 
+## Several jobs
+
+What `run` and `wait` print with more than one job. With one they print a [job](#job).
+
+| Field | Type | Can be missing | Meaning |
+|---|---|---|---|
+| `jobs` | array of object | | Every job asked for, in that order, each as in [job](#job). Its `next` is about it alone |
+| `exit_code` | integer | | The exit code of the command, for all of them: the first of 5, 1, 4, 3 and 2 that a job has, and 0 only if every job succeeded in full, on the same code |
+| `next` | object | yes | What to do now, for all of them. Always there in the output of a command |
+| `next.kind` | string | | As in a job |
+| `next.command` | string | yes | As in a job |
+
+If there is no result of all of them, such as when a job is not known or ran on other code, the value is an
+[error](#error).
+
 ## Error
 
 | Field | Type | Can be missing | Meaning |
@@ -160,12 +176,14 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `running` | integer | | Jobs that run |
 | `jobs` | array of object | | The queued and running ones, the last first, 20 at most |
 | `jobs[].id` | string | | |
+| `jobs[].submitter` | string | yes | Name of the access that sent it. Missing from an earlier coordinator |
 | `jobs[].project` | string | | |
 | `jobs[].name` | string | | |
 | `jobs[].state` | string | | `queued` or `running` |
 | `jobs[].node_id` | string | yes | |
 | `jobs[].wait` | string | yes | Why a queued job waits: `offline`, `busy` or `resources` |
 | `jobs[].wait_reason` | string | yes | The same in words |
+| `version` | string | yes | Version of the coordinator, as in [version](#version). Missing from an earlier one |
 | `access` | object | yes | The access that asks. Missing from an older coordinator |
 | `access.name` | string | | |
 | `access.role` | string | | `viewer`, `user` or `admin` |
@@ -177,8 +195,14 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `nodes[].last_seen` | time | | |
 | `nodes[].heavy` | integer | | Heavy jobs it has now |
 | `nodes[].light` | integer | | Light jobs it has now |
-| `nodes[].projects` | array of string | | Projects it has a prepared folder for, latest first |
+| `nodes[].projects` | array of string | | Folders it has ready, latest first: `web` is the project `web` for the jobs of `local`, `web@ana` for those of `ana`. Until 0.1.0 always the project alone |
+| `nodes[].no_access` | array of string | yes | The names of `nodes[].info.limits.only` that cover no valid access |
+| `nodes[].speed` | object | yes | How fast it is, compared on the jobs that both ran with the node that comes out fastest over all its jobs, which on those two nodes' jobs only can be the slower one (`times` is then under 1): only told, it does not choose where a job goes. Missing without such runs, and from an earlier coordinator |
+| `nodes[].speed.times` | number | yes | How many times as long as that node, one decimal; `1` for that node. Missing while not known: it takes 5 runs of jobs that that node ran too |
+| `nodes[].speed.than` | string | yes | That node. Missing for itself, and while not known |
+| `nodes[].speed.runs` | integer | | Its runs of jobs that that node ran too; for itself, those that any other node ran |
 | `nodes[].info` | object | | What the node says about itself |
+| `nodes[].info.version` | string | yes | Version of its agent. Missing from an earlier one |
 | `nodes[].info.os` | array of string | | |
 | `nodes[].info.arch` | string | | |
 | `nodes[].info.cpus` | integer | | |
@@ -197,6 +221,7 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `nodes[].info.limits.max_load` | number | yes | Load per CPU; from there, no heavy job. Missing: 1.5 |
 | `nodes[].info.limits.min_memory_free` | number | yes | Fraction of the RAM; with less available, no heavy job. Missing: 0.15 |
 | `nodes[].info.limits.power` | string | yes | `ignore`, `warn` or `require`. Missing: `warn` |
+| `nodes[].info.limits.only` | array of string | yes | The accesses whose jobs it takes. Missing: all. It is `(invalid list)`, which covers no access, if the node sent what is not a list of names |
 
 ## Accesses
 
@@ -217,10 +242,10 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `events` | array of object | | Oldest first, the last 10,000 at most |
 | `events[].time` | time | | |
 | `events[].who` | string | | `access:NAME`, `node:NAME`, `coordinator` for what it does by itself, `data-directory` for `token create --data`, `unknown` for refused requests of nobody known or of more than one access |
-| `events[].action` | string | | `job.submitted`, `job.cancelled`, `job.finished`, `node.invited`, `node.joined`, `node.replaced`, `node.drained`, `node.resumed`, `node.removed`, `node.uninvited` (invitations taken back with the admin that was revoked), `access.created`, `access.replaced` (`local` got a new token), `access.revoked` or `access.refused` |
+| `events[].action` | string | | `job.submitted`, `job.cancelled`, `job.finished`, `node.invited`, `node.joined`, `node.replaced`, `node.drained`, `node.resumed`, `node.widened` (its list let in somebody new, and that drained it; no row if it was drained already), `node.removed`, `node.uninvited` (invitations taken back with the admin that was revoked), `access.created`, `access.replaced` (`local` got a new token), `access.revoked` or `access.refused` |
 | `events[].object` | string | yes | `job:ID`, `node:NAME` or `access:NAME` |
 | `events[].outcome` | string | | `ok`, `refused`, or the state of a job that is over |
-| `events[].detail` | string | yes | Project and name of a job, role of a new access, nodes of the invitations taken back, `replace` for an invitation that replaces a node |
+| `events[].detail` | string | yes | Project and name of a job, role of a new access, nodes of the invitations taken back, `replace` for an invitation that replaces a node, the old and the new list for `node.widened`, whose jobs the node takes from then on for `node.resumed` |
 | `events[].count` | integer | | More than 1 only for `access.refused`, which has one row a minute at most, and `node.uninvited` |
 | `more` | boolean | | There are older rows in the time asked for: `audit --until`, with the time of the first event, shows them |
 
@@ -253,6 +278,7 @@ coordinator, or `node`, for that of its agent.
 | `project.file` | `stormo.yaml` |
 | `git` | git and the repository |
 | `node.service` | The service of the agent |
+| `node.only` | Whose jobs the node takes; `warn` if everybody's, on the computer of the coordinator, when somebody else has an access or that cannot be known |
 | `node.tools` | Build tools |
 | `node.docker`, `node.compose` | Docker |
 | `node.disk` | Free space |

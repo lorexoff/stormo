@@ -3,6 +3,8 @@
 package model
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/lorexoff/stormo/internal/config"
@@ -45,6 +47,15 @@ const (
 	JobCancelled   JobState = "cancelled"
 	JobNoNode      JobState = "no_node"
 )
+
+// Known reports whether s is one of the states above.
+func (s JobState) Known() bool {
+	switch s {
+	case JobQueued, JobRunning, JobSucceeded, JobFailed, JobInfraFailed, JobCancelled, JobNoNode:
+		return true
+	}
+	return false
+}
 
 // Final reports whether the job can no longer change state.
 func (s JobState) Final() bool { return s != JobQueued && s != JobRunning }
@@ -180,6 +191,7 @@ const Unknown = "unknown"
 
 // NodeInfo is what a node reports about itself at every detection.
 type NodeInfo struct {
+	Version       string            `json:"version,omitempty"` // of the agent; missing from an earlier one
 	OS            []string          `json:"os"`
 	Arch          string            `json:"arch"`
 	CPUs          int               `json:"cpus"`
@@ -205,13 +217,56 @@ const (
 	PowerRequire = "require"
 )
 
-// NodeLimits are the thresholds a node is configured with. What is missing, as
+// NodeLimits are the thresholds a node is configured with, and for whom it works. What is missing, as
 // all of it from an earlier agent, is the coordinator's default.
 type NodeLimits struct {
 	MinDiskFree   *uint64  `json:"min_disk_free,omitempty"`   // bytes
 	MaxLoad       *float64 `json:"max_load,omitempty"`        // load per CPU, heavy jobs only
 	MinMemoryFree *float64 `json:"min_memory_free,omitempty"` // fraction of the RAM, heavy jobs only
 	Power         string   `json:"power,omitempty"`
+	Only          []string `json:"only,omitempty"` // whose jobs it takes, see Covers; empty: everybody's, a common node
+}
+
+// Refuses returns why a node with these limits never takes the jobs of an
+// access, or "".
+func (l NodeLimits) Refuses(submitter string) string {
+	if len(l.Only) == 0 || slices.ContainsFunc(l.Only, func(name string) bool { return Covers(name, submitter) }) {
+		return ""
+	}
+	return "takes only the jobs of " + strings.Join(l.Only, ", ")
+}
+
+// Widens reports whether a node that goes from one list to another, as in
+// NodeLimits.Only, takes jobs that it did not take before.
+func Widens(from, to []string) bool {
+	if len(from) == 0 {
+		return false // it was everybody's
+	}
+	old := NodeLimits{Only: from}
+	return len(to) == 0 || slices.ContainsFunc(to, func(name string) bool { return old.Refuses(name) != "" })
+}
+
+// Person is who an access belongs to: what stands before the first dot of its
+// name. It gives no rights, for those see Covers.
+func Person(access string) string {
+	person, _, _ := strings.Cut(access, ".")
+	return person
+}
+
+// Covers reports whether what is allowed to name is allowed to an access: to
+// itself, and ana to ana.agent too. Not the other way round.
+func Covers(name, access string) bool {
+	return access == name || strings.HasPrefix(access, name+".")
+}
+
+// WorkspaceName names the folder of a project on a node, one for each person, and
+// is what a node reports as ready. The jobs of the access of the data directory,
+// which is all that a person alone needs, are in the folder of the project itself.
+func WorkspaceName(project, submitter string) string {
+	if person := Person(submitter); person != "" && person != LocalAccess {
+		return project + "@" + person // no name has a @
+	}
+	return project
 }
 
 // Node is a machine as the coordinator sees it.
@@ -224,4 +279,16 @@ type Node struct {
 	Heavy    int       `json:"heavy"`    // live attempts
 	Light    int       `json:"light"`    // live attempts
 	Projects []string  `json:"projects"` // projects with a warm workspace, most recent first
+	// NoAccess are the names in Info.Limits.Only that cover no valid access, as
+	// the coordinator tells in its status.
+	NoAccess []string `json:"no_access,omitempty"`
+	// Speed is how long it takes for the same jobs as the others, in the status.
+	Speed *NodeSpeed `json:"speed,omitempty"`
+}
+
+// NodeSpeed is only told: it does not choose where a job goes.
+type NodeSpeed struct {
+	Times float64 `json:"times,omitempty"` // 1 for the fastest; 0 while not known
+	Than  string  `json:"than,omitempty"`  // the fastest, "" for itself
+	Runs  int     `json:"runs"`            // of jobs that another node ran too
 }

@@ -16,9 +16,9 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/archive"
-	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/services"
+	"github.com/lorexoff/stormo/internal/workspace"
 )
 
 const (
@@ -36,15 +36,22 @@ func (a *agent) heartbeats(ctx context.Context) {
 	}
 	var refusals backoff
 	var refusedAt time.Time // the first 401 since any other answer
+	told := false
 	for {
 		began := time.Now()
-		err := a.beat(ctx)
+		heard, err := a.beat(ctx)
 		pause := a.cfg.HeartbeatEvery - time.Since(began)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
 			a.logFailure("heartbeat", "", err)
+		} else {
+			if !heard && !told { // once, not at every heartbeat
+				a.log.Error("the coordinator does not know that this node takes the jobs of some accesses only, " +
+					"so the node asks for no work: update the coordinator first")
+			}
+			told = !heard
 		}
 		// Other errors keep the pace: a wait of 60 s is longer than a lease.
 		if s := status(err); s == http.StatusUnauthorized || s == http.StatusUpgradeRequired {
@@ -98,7 +105,9 @@ func (a *agent) setRefused(refused bool) {
 	}
 }
 
-func (a *agent) beat(ctx context.Context) error {
+// beat sends one heartbeat. It returns false if the coordinator answered without
+// the list of this node.
+func (a *agent) beat(ctx context.Context) (listed bool, err error) {
 	req := api.HeartbeatRequest{Held: []string{}}
 	a.mu.Lock()
 	req.Info, req.Projects = a.info, a.projects // replaced as a whole, never changed
@@ -108,19 +117,24 @@ func (a *agent) beat(ctx context.Context) error {
 		}
 	}
 	a.mu.Unlock()
+	req.Info.Version = a.cfg.Version // never the one saved before an update
 	slices.Sort(req.Held)
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var res api.HeartbeatResponse
 	if err := a.call(ctx, beatLimit, "POST", "/v1/agent/heartbeat", body, &res); err != nil {
-		return err
+		return false, err
 	}
+	a.mu.Lock()
+	a.echo = res.Only // compared with the list of that moment, not with the one sent
+	a.mu.Unlock()
+	a.wakePolls()
 	for _, lease := range res.Stop {
 		a.lose(lease)
 	}
-	return nil
+	return slices.Equal(res.Only, req.Info.Limits.Only), nil
 }
 
 // detection keeps the information of the node up to date.
@@ -176,8 +190,24 @@ func (a *agent) detection(ctx context.Context) {
 	}
 }
 
-// setInfo is called at every refresh, so a new secret is known at the next one.
+// setInfo is called at every refresh, so a new secret, or a new choice of whose
+// jobs to take, is known at the next one.
 func (a *agent) setInfo(info model.NodeInfo) {
+	only, onlyErr := a.cfg.Only()
+	switch before := a.cfg.Limits.Only; {
+	case onlyErr != nil:
+		// What is reported stays: without a list the node would look like everybody's.
+		if onlyErr.Error() != a.onlyErr {
+			a.log.Error("cannot read whose jobs this node takes: it asks for no work until it can", "err", onlyErr)
+		}
+	case !slices.Equal(only, before):
+		a.log.Info("whose jobs this node takes has changed", "before", before, "now", only)
+		a.cfg.Limits.Only = only
+	}
+	a.onlyErr = ""
+	if onlyErr != nil {
+		a.onlyErr = onlyErr.Error()
+	}
 	names, err := secretNames(a.cfg.SecretsDir)
 	info.Secrets, info.Limits = names, a.cfg.Limits
 	if info.Limits.Power == model.PowerIgnore {
@@ -192,11 +222,12 @@ func (a *agent) setInfo(info model.NodeInfo) {
 	}
 	a.secretsErr = text
 	a.mu.Lock()
+	defer a.wakePolls()
 	defer a.mu.Unlock()
 	if !known(a.info) {
 		close(a.ready)
 	}
-	a.info = info
+	a.info, a.unread = info, onlyErr != nil
 }
 
 // known tells information about a machine from none. The coordinator would take
@@ -264,17 +295,17 @@ func SavedLimits(spool string) model.NodeLimits {
 	return info.Limits
 }
 
-// warmProjects lists the projects with a synced workspace, most recent first.
-// A sync rewrites state.json.
+// warmProjects lists the folders with a synced workspace, most recent first, by
+// the name model.WorkspaceName gives them. A sync rewrites state.json.
 func warmProjects(root string) []string {
 	last := map[string]time.Time{}
 	tree := os.DirFS(root)
 	files, _ := fs.Glob(tree, "*/lane-*/meta/state.json") // only a bad pattern is an error
 	for _, file := range files {
-		project, _, _ := strings.Cut(file, "/")
+		folder, _, _ := strings.Cut(file, "/")
 		info, err := fs.Stat(tree, file)
-		if err == nil && config.ValidName(project) && info.ModTime().After(last[project]) {
-			last[project] = info.ModTime()
+		if err == nil && workspace.ValidFolder(folder) && info.ModTime().After(last[folder]) {
+			last[folder] = info.ModTime()
 		}
 	}
 	return slices.SortedFunc(maps.Keys(last), func(a, b string) int {

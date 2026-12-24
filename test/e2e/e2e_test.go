@@ -595,6 +595,47 @@ func TestResults(t *testing.T) {
 	})
 }
 
+// Each part ends only once the other has started, and a node takes one heavy job at a
+// time: a success shows that both nodes had one, on the same code.
+func TestSeveralJobsOnTwoNodes(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, options{}, "n1", "n2")
+	config := filepath.Join(c.project, "stormo.yaml")
+	part := func(mine, other string) string {
+		return fmt.Sprintf(`
+  %s:
+    env: {E2E_DIR: "%s"}
+    run: |
+      echo $$ >> "$E2E_DIR/%[1]s"
+      i=0
+      while [ ! -f "$E2E_DIR/%[3]s" ]; do
+        [ -d "$E2E_DIR" ] && [ "$i" -lt 600 ] || exit 9
+        i=$((i + 1))
+        sleep 0.1
+      done
+`, mine, c.jobs, other)
+	}
+	c.must(os.WriteFile(config, []byte(c.read(config)+part("part1", "part2")+part("part2", "part1")), 0o600))
+	code, stdout, stderr := c.cli("run", "part1", "part2", "--json")
+	var l api.JobList
+	if err := json.Unmarshal([]byte(stdout), &l); err != nil || code != model.ExitOK || len(l.Jobs) != 2 {
+		t.Fatalf("exit %d, %v\n%s%s", code, err, stdout, stderr)
+	}
+	one, two := l.Jobs[0].Job, l.Jobs[1].Job
+	if one.NodeID == two.NodeID || one.SnapshotID != two.SnapshotID || l.ExitCode != model.ExitOK {
+		t.Errorf("on %s and %s, code %s and %s", one.NodeID, two.NodeID, one.SnapshotID, two.SnapshotID)
+	}
+	if a, b := len(c.pids("part1")), len(c.pids("part2")); a != 1 || b != 1 {
+		t.Errorf("%d and %d runs", a, b)
+	}
+	if out := c.ok("wait", one.ID, two.ID); !strings.Contains(out, "2 jobs on the same code "+one.SnapshotID[:12]+": 2 succeeded\n") {
+		t.Error(out)
+	}
+	if code, stdout, stderr := c.cli("run", "part1", "fail"); code != model.ExitJobFailed || !strings.Contains(stdout, ": 1 succeeded, 1 failed\n") {
+		t.Errorf("exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
 func TestCancel(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t, options{}, "n1", "n2")
