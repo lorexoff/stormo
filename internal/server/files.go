@@ -66,6 +66,9 @@ func (c *Core) writeLog(ctx context.Context, who caller, lease string, offset in
 	if err := c.check(who); err != nil {
 		return err
 	}
+	if err := c.needRoom(minFreeLogs); err != nil {
+		return err
+	}
 	dir := c.leaseDir(a.Lease)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -248,7 +251,7 @@ func (c *Core) saveArtifact(ctx context.Context, who caller, lease, name string,
 			}
 		}
 	}()
-	if _, err := io.Copy(up, r); err != nil {
+	if _, err := io.Copy(up, c.whileRoom(r, minFreeResults)); err != nil {
 		return err
 	}
 	// Artifacts have no hash that would give away a file cut by a power loss.

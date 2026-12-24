@@ -121,7 +121,7 @@ func (a *App) service(ctx context.Context, name string, args []string) int {
 	switch {
 	case verb == "status" && len(pos) == 1 && dashed < 0:
 	case verb == "install" && slices.Contains(service.Roles, role):
-	case verb == "uninstall" && slices.Contains(service.Roles, role) && dashed < 0:
+	case (verb == "uninstall" || verb == "restart") && slices.Contains(service.Roles, role) && dashed < 0:
 	default:
 		return a.wrongUsage("", help(name))
 	}
@@ -162,7 +162,46 @@ func (a *App) service(ctx context.Context, name string, args []string) int {
 		}
 	case "install":
 		return a.install(ctx, m, role, extra)
+	case "restart":
+		return a.restart(ctx, m, role)
 	}
+	return model.ExitOK
+}
+
+// restart starts the installed service again, as it was installed: installing it
+// again would ask for all its options, and drop the forgotten ones.
+func (a *App) restart(ctx context.Context, m service.Manager, role string) int {
+	if os.Getuid() == 0 {
+		return a.fail(model.ExitConfig, errors.New("a service is of your own user: run this without sudo"))
+	}
+	if !m.Installed(role) {
+		return a.fail(model.ExitConfig, fmt.Errorf("the %s service is not installed: run \"stormo service install %s\"", role, role))
+	}
+	if err := a.ownService(m, role); err != nil {
+		return a.fail(model.ExitConfig, err)
+	}
+	if runs := m.Runs(role); runs != "" {
+		called, err := serviceExecutable()
+		if err != nil {
+			return a.fail(model.ExitConfig, err)
+		}
+		there, errThere := os.Stat(runs) //nolint:gosec // G703: read from our own service file
+		here, errHere := os.Stat(called) //nolint:gosec // G703: our own program
+		switch {
+		case errThere != nil:
+			// Refused before the stop: nothing would start again.
+			return a.fail(model.ExitConfig, fmt.Errorf("the service runs %s, which is not there any more: put the program "+
+				"back there, or run \"stormo service install %s\" with its options, to have it run %s", runs, role, called))
+		case errHere == nil && !os.SameFile(here, there):
+			a.notice("the service runs %s, not the program of this command, %s: what starts can be another version",
+				runs, called)
+		}
+	}
+	_, log := a.installedService(m, role)
+	if err := m.Restart(ctx, role, log); err != nil {
+		return a.fail(model.ExitInfra, err)
+	}
+	a.notice("%s is running again: %s", m.Name(role), m.Path(role))
 	return model.ExitOK
 }
 

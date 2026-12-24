@@ -16,6 +16,7 @@
 
 ## Run it for others
 
+- [Share computers in an office](office.md): common computers and reserved ones, people who come and go
 - [Operations](operations.md): accesses, nodes, services, backup, metrics
 - [Security model](security-model.md): who can do what, what is protected and what is not
 

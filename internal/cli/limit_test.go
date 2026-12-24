@@ -124,3 +124,26 @@ func TestMaxLoadIsNotZero(t *testing.T) {
 	l.want(model.ExitConfig, "agent", "--max-load", "0.1", "--min-free-disk", "0", "--min-free-memory", "0")
 	contains(t, l.errs.String(), "not a node yet")
 }
+
+func TestAgentOnlyForSomeAccesses(t *testing.T) {
+	l := newLocal(t)
+	for _, wrong := range []string{"", "ana,", "Ana", "ana bob"} {
+		l.want(model.ExitConfig, "agent", "--only", wrong)
+		contains(t, l.errs.String(), "only", "names of accesses")
+	}
+	// The choice is written on the computer, for every start: not among the arguments.
+	for _, args := range [][]string{{"agent", "--only", "bob,ana"}, {"service", "install", "agent", "--", "--only", "bob,ana"}} {
+		l.want(model.ExitConfig, args...)
+		contains(t, l.errs.String(), "--only goes with --join", "stormo agent only ana,bob")
+	}
+
+	w := newWorld(t)
+	token := w.enroll("n1")
+	info := model.NodeInfo{OS: []string{"macos"}, Limits: model.NodeLimits{Only: []string{"ana", "bob"}}}
+	if status := w.node(token, "/v1/agent/heartbeat", api.HeartbeatRequest{Info: info}, nil); status != 200 {
+		t.Fatal(status)
+	}
+	w.as("ana.agent", "user")
+	w.want(model.ExitOK, "status")
+	contains(t, w.out.String(), "\n  only for ana\n  only for bob (no valid access has this name)\n")
+}

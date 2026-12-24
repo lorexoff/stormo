@@ -29,7 +29,7 @@ func TestJobsGetTheToolVersions(t *testing.T) {
 	if job := c.finished(r.ID); job.State != model.JobSucceeded {
 		t.Fatalf("got %+v", job)
 	}
-	b, err := os.ReadFile(filepath.Join(cfg.WorkRoot, "example", "lane-0", "meta", "setup.json"))
+	b, err := os.ReadFile(filepath.Join(cfg.WorkRoot, "example@test", "lane-0", "meta", "setup.json"))
 	must(t, err)
 	if !strings.Contains(string(b), `"tools":{"node":"24.1"}`) {
 		t.Fatalf("setup recorded as %s", b)

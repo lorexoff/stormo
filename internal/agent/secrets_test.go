@@ -121,3 +121,16 @@ func TestSecretGoneBeforeTheStart(t *testing.T) {
 		t.Error("the job started")
 	}
 }
+
+// The version is that of the running agent, not the one in a saved report.
+func TestHeartbeatTellsTheVersion(t *testing.T) {
+	c := newCoordinator(t)
+	cfg := c.config()
+	cfg.Version = "0.2.0"
+	c.start(cfg)
+	eventually(t, "the version", func() bool {
+		st, err := c.core.Status(t.Context())
+		must(t, err)
+		return len(st.Nodes) == 1 && st.Nodes[0].Info.Version == "0.2.0"
+	})
+}

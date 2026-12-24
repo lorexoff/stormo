@@ -141,7 +141,10 @@ on: what to do if it does not connect, how to start all this by itself, and how
 
 - One coordinator. While it does not answer, `stormo run` runs the job on your own computer, unless you [forbid
   it](docs/configuration.md#the-client-configyaml).
-- A node runs one heavy job at a time, and a suite is not split over several nodes.
+- A node runs one heavy job at a time, and a suite is not split over several nodes by itself: [make a job of each part
+  and run them with one command](docs/agents.md#a-big-suite-on-several-computers).
+- People can [keep their computers for themselves and share others](docs/office.md), but nothing separates those whose
+  jobs run on the same node, and who controls the coordinator can run code on every node.
 - Only a job with a [`suite`](docs/configuration.md#suites) proves that tests ran. For any other command, success is
   exit code 0.
 - The project must be a git repository. [Submodules are not copied](docs/copy.md#what-is-refused).

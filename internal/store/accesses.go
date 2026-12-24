@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 var (
 	ErrLastAdmin = errors.New("no other admin access is valid")
 	ErrNotOwner  = errors.New("the job belongs to another access")
+	ErrRevoked   = errors.New("the access was revoked")
 )
 
 func (s *Store) accesses(ctx context.Context, where string, args ...any) ([]model.Access, error) {
@@ -104,11 +106,27 @@ type Revoked struct {
 	// LastAdmin is the admin that lasts longest, if an admin went and all that are
 	// left expire.
 	LastAdmin model.Access
+	Jobs      []string // the unfinished ones of the access, now cancelled
+	// Nodes work only for names of which no access is valid any more, the revoked
+	// one among them. Others are the valid accesses of the same person.
+	Nodes, Others []string
 }
 
-// RevokeAccess ends an access for good. The last valid admin is ErrLastAdmin. With
-// an admin go the invitations of nodes: who made each is not known, and a new one
-// costs nothing.
+// Unused returns the names of a node's list that cover no valid access.
+func Unused(only []string, accesses []model.Access) (unused []string) {
+	for _, name := range only {
+		if !slices.ContainsFunc(accesses, func(a model.Access) bool {
+			return a.State == model.AccessValid && model.Covers(name, a.Name)
+		}) {
+			unused = append(unused, name)
+		}
+	}
+	return unused
+}
+
+// RevokeAccess ends an access for good, and cancels its unfinished jobs. The last
+// valid admin is ErrLastAdmin. With an admin go the invitations of nodes: who
+// made each is not known, and a new one costs nothing.
 func (s *Store) RevokeAccess(ctx context.Context, name string) (r Revoked, err error) {
 	err = s.write(ctx, func(t *txn) error {
 		all, err := findAccesses(ctx, t, t.now, `WHERE revoked = 0`)
@@ -138,7 +156,20 @@ func (s *Store) RevokeAccess(ctx context.Context, name string) (r Revoked, err e
 		if err := t.execOne(`UPDATE accesses SET revoked = ? WHERE name = ?`, stamp(t.now), name); err != nil {
 			return err
 		}
-		if err := t.audit("access.revoked", "access:"+name, "ok", ""); err != nil || role != model.RoleAdmin {
+		if err := t.audit("access.revoked", "access:"+name, "ok", ""); err != nil {
+			return err
+		}
+		if r.Jobs, err = t.cancelJobsOf(name); err != nil {
+			return err
+		}
+		all = slices.DeleteFunc(all, func(a model.Access) bool { return a.Name == name })
+		for _, a := range all {
+			if a.State == model.AccessValid && model.Person(a.Name) == model.Person(name) {
+				r.Others = append(r.Others, a.Name)
+			}
+		}
+		slices.Sort(r.Others)
+		if r.Nodes, err = t.deserted(name, all); err != nil || role != model.RoleAdmin {
 			return err
 		}
 		if !left.Expires.IsZero() {
@@ -158,6 +189,25 @@ func (s *Store) RevokeAccess(ctx context.Context, name string) (r Revoked, err e
 		return Revoked{}, err
 	}
 	return r, nil
+}
+
+// deserted lists the nodes whose list had a name for the revoked access, and has
+// none left that covers one of the valid accesses.
+func (t *txn) deserted(revoked string, valid []model.Access) (ids []string, err error) {
+	nodes, err := collect(t.ctx, t, func(r *sql.Rows) (n model.Node, err error) {
+		var info string
+		if err := r.Scan(&n.ID, &info); err != nil {
+			return n, err
+		}
+		return n, json.Unmarshal([]byte(info), &n.Info)
+	}, `SELECT id, info FROM nodes ORDER BY id`)
+	for _, n := range nodes {
+		only := n.Info.Limits.Only
+		if len(only) > 0 && n.Info.Limits.Refuses(revoked) == "" && len(Unused(only, valid)) == len(only) {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids, err
 }
 
 // NoteAccesses records when accesses were last used and how many requests were

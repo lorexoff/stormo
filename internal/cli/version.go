@@ -44,6 +44,12 @@ func versionOf(linked string, info *debug.BuildInfo) versionInfo {
 	return v
 }
 
+// release is the version that this program tells the others.
+func (a *App) release() string {
+	info, _ := debug.ReadBuildInfo()
+	return versionOf(a.Version, info).Version
+}
+
 func (a *App) version(_ context.Context, name string, args []string) int {
 	fs := flags(name)
 	fs.BoolVar(&a.json, "json", a.json, "")

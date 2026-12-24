@@ -45,10 +45,14 @@ const (
 // Without a Fingerprint the system must trust the coordinator's certificate.
 type Config struct {
 	URL, Fingerprint, Token, WorkRoot, SpoolDir string
+	Version                                     string // of the program, told at each heartbeat
 
-	MaxJobs    int              // default 3
-	Limits     model.NodeLimits // those not set are the coordinator's
-	SecretsDir string           // holds <project>.env for each project that has secrets
+	MaxJobs int              // default 3
+	Limits  model.NodeLimits // those not set are the coordinator's
+	// Only reads again whose jobs this node takes, which Limits.Only says at the
+	// start. While it fails the node takes nobody's. Nil: it never changes.
+	Only       func() ([]string, error)
+	SecretsDir string // holds <project>.env for each project that has secrets
 	// Hide returns what else on this machine a job could read and must not show,
 	// for each job again. Token is hidden anyway. Can be nil.
 	Hide func() []string
@@ -70,7 +74,7 @@ type agent struct {
 	ready chan struct{} // closed once info is known
 	freed chan struct{} // holds one event: there may be room for a job
 
-	secretsErr string // last logged; owned by setInfo
+	secretsErr, onlyErr string // last logged; owned by setInfo
 
 	mu       sync.Mutex // guards what follows, never held during I/O
 	info     model.NodeInfo
@@ -78,6 +82,8 @@ type agent struct {
 	attempts map[string]*attempt // by lease: confirmed and not yet delivered
 	pruning  chan struct{}       // closed when the prune in progress ends
 	refused  bool                // the coordinator no longer takes the token
+	unread   bool                // whose jobs to take could not be read again
+	echo     []string            // the list that the last answer to a heartbeat repeated
 
 	// Changed by tests only.
 	writeLog func(*os.File, []byte) (int, error)
@@ -121,6 +127,10 @@ func newAgent(cfg Config) (*agent, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Only == nil {
+		only := cfg.Limits.Only
+		cfg.Only = func() ([]string, error) { return only, nil }
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
 	// The token goes with every request.
@@ -233,14 +243,18 @@ func (a *agent) polls(ctx context.Context, work *sync.WaitGroup) {
 			failures.wait(ctx)
 			continue
 		default:
-			a.take(ctx, got, work)
+			if !a.take(ctx, got, work) {
+				failures.wait(ctx) // the next heartbeat tells the coordinator
+				continue
+			}
 		}
 		failures = backoff{}
 	}
 }
 
-// hasRoom waits until fewer than MaxJobs jobs run and the coordinator takes the
-// token. It returns false when ctx ends. Attempts that only wait for their delivery do not count.
+// hasRoom waits until fewer than MaxJobs jobs run, the coordinator takes the token
+// and it is sure whose jobs it would give. It returns false when ctx ends.
+// Attempts that only wait for their delivery do not count.
 func (a *agent) hasRoom(ctx context.Context) bool {
 	for ctx.Err() == nil {
 		n := 0
@@ -250,9 +264,12 @@ func (a *agent) hasRoom(ctx context.Context) bool {
 				n++
 			}
 		}
-		refused := a.refused
+		// A coordinator that has not repeated the list does not know it: it is of an
+		// earlier version, or has not heard yet of a new choice.
+		only := a.info.Limits.Only
+		closed := a.refused || a.unread || len(only) > 0 && !slices.Equal(a.echo, only)
 		a.mu.Unlock()
-		if n < a.cfg.MaxJobs && !refused {
+		if n < a.cfg.MaxJobs && !closed {
 			return true
 		}
 		wait(ctx, a.freed)
@@ -267,25 +284,38 @@ func (a *agent) wakePolls() {
 	}
 }
 
-// take confirms an assignment and starts its job.
-func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGroup) {
+// take confirms an assignment and starts its job. It returns false for a job that
+// this node must not take. Whose it is counts before the confirmation: an
+// assignment that was never confirmed is no attempt, and costs the job nothing.
+func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGroup) bool {
 	log := a.log.With("job", got.Job.ID)
 	a.mu.Lock()
 	known := a.attempts[got.Lease] != nil
 	a.mu.Unlock()
 	if known {
 		log.Warn("assignment received twice")
-		return
+		return true
+	}
+	// Read now: the choice can be newer than the last refresh and than the request
+	// for work, which stays open for long.
+	only, err := a.cfg.Only()
+	why := model.NodeLimits{Only: only}.Refuses(got.Job.Submitter)
+	if err != nil {
+		why = "cannot read whose jobs it takes: " + err.Error()
+	}
+	if why != "" {
+		log.Warn("job not started: this node " + why)
+		return false
 	}
 	// A request on its way ends also when the agent stops: otherwise nobody
 	// would know whether the job has started.
 	confirming := context.WithoutCancel(ctx)
-	err := a.retry(ctx, "confirm", got.Job.ID, 0, isLost, func() error {
+	err = a.retry(ctx, "confirm", got.Job.ID, 0, isLost, func() error {
 		return a.call(confirming, callLimit, "POST", leasePath(got.Lease, "confirm"), nil, nil)
 	})
 	if err != nil {
 		log.Info("job not started", "err", err)
-		return
+		return true
 	}
 	log.Info("job started", "project", got.Job.Project)
 
@@ -315,6 +345,7 @@ func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGro
 		a.wakePolls()
 		a.deliver(ctx, sending, giveUp, at)
 	})
+	return true
 }
 
 // execute runs a job and leaves its log and artifacts in the spool.
@@ -338,7 +369,7 @@ func (a *agent) execute(ctx context.Context, at *attempt, job model.Job) model.O
 	go func() { defer close(streamed); a.streamLog(streaming, at) }()
 	defer func() { endStream(); <-streamed }()
 
-	ws, unlock, err := a.lane(job.Project)
+	ws, unlock, err := a.lane(job)
 	if err != nil {
 		return infra(ctx, model.CauseSync, runner.StageSync, err)
 	}
@@ -418,10 +449,16 @@ func (w *logWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// lane locks a free workspace of the project.
-func (a *agent) lane(project string) (*workspace.Workspace, func(), error) {
+// lane locks a free workspace of the project for the person who sent the job.
+// Both names come from the coordinator and become a path, so each is checked on
+// its own: an empty person would get the folder of the local access.
+func (a *agent) lane(job model.Job) (*workspace.Workspace, func(), error) {
+	if !config.ValidName(job.Project) || !config.ValidName(model.Person(job.Submitter)) {
+		return nil, nil, fmt.Errorf("invalid project name %q or name of who sent the job %q", job.Project, job.Submitter)
+	}
+	folder := model.WorkspaceName(job.Project, job.Submitter)
 	for lane := range a.cfg.MaxJobs {
-		ws, err := workspace.Open(a.cfg.WorkRoot, project, lane)
+		ws, err := workspace.Open(a.cfg.WorkRoot, folder, lane)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -431,7 +468,7 @@ func (a *agent) lane(project string) (*workspace.Workspace, func(), error) {
 		}
 		return ws, unlock, err
 	}
-	return nil, nil, fmt.Errorf("every workspace of %s is in use", project)
+	return nil, nil, fmt.Errorf("every workspace of %s is in use", folder)
 }
 
 func (a *agent) fetchManifest(ctx context.Context, job model.Job, m *snapshot.Manifest) error {

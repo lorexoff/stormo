@@ -277,7 +277,7 @@ func unknownWords(words []string) (unknown []string) {
 		return nil
 	}
 	if name == "service" && len(rest) > 0 {
-		if !slices.Contains([]string{"install", "uninstall", "status"}, rest[0]) {
+		if !slices.Contains([]string{"install", "restart", "uninstall", "status"}, rest[0]) {
 			unknown = append(unknown, "command service "+rest[0])
 		}
 		if len(rest) > 1 { // what follows -- is for that program

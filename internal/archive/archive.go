@@ -11,6 +11,8 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"iter"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +41,11 @@ const staleUpload = 24 * time.Hour
 const (
 	confirmers = 8
 	minShare   = 64 // contents worth a goroutine
+
+	confirmBatch = 4096 // entries of a manifest held at once
+
+	// MaxMissing is how many missing contents Touch names.
+	MaxMissing = 1000
 )
 
 // Archive keeps manifests in manifests/<id>.json and contents in
@@ -90,7 +97,8 @@ func (a *Archive) PutManifest(m snapshot.Manifest) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	id := m.ID()
+	sum := sha256.Sum256(b) // as m.ID does
+	id := hex.EncodeToString(sum[:])
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	err = WriteAtomic(a.manifestPath(id), 0o600, func(w io.Writer) error {
@@ -100,57 +108,139 @@ func (a *Archive) PutManifest(m snapshot.Manifest) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	missing, err := a.confirm(id, m)
+	missing, err := a.confirm(id, math.MaxInt, func(yield func(snapshot.Entry, error) bool) {
+		for _, e := range m.Entries {
+			if !yield(e, nil) {
+				return
+			}
+		}
+	})
 	if err != nil {
 		return "", nil, err
 	}
 	return id, missing, nil
 }
 
-// Manifest returns a stored manifest.
-func (a *Archive) Manifest(id string) (snapshot.Manifest, error) {
-	var m snapshot.Manifest
+// Manifest opens a stored manifest, in JSON. Its ID is the hash of these bytes,
+// which are checked before.
+//
+// A manifest can take 64 MiB, and many requests can ask for one at the same time:
+// nothing here or in Entries holds it whole.
+func (a *Archive) Manifest(id string) (io.ReadCloser, error) {
 	if err := checkHash(id); err != nil {
-		return m, err
+		return nil, err
 	}
-	b, err := os.ReadFile(a.manifestPath(id))
+	f, err := os.Open(a.manifestPath(id))
 	if errors.Is(err, fs.ErrNotExist) {
-		return m, fmt.Errorf("manifest %s: %w", id, ErrNotFound)
+		return nil, fmt.Errorf("manifest %s: %w", id, ErrNotFound)
 	}
-	if err != nil {
-		return m, err
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return snapshot.Manifest{}, fmt.Errorf("manifest %s: %w: %w", id, errDamaged, err)
-	}
-	if m.ID() != id {
-		return snapshot.Manifest{}, fmt.Errorf("manifest %s: %w", id, errDamaged)
-	}
-	return m, nil
-}
-
-// Touch renews the dates of a snapshot and returns the contents it lacks.
-func (a *Archive) Touch(id string) ([]string, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	m, err := a.Manifest(id)
 	if err != nil {
 		return nil, err
 	}
-	return a.confirm(id, m)
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != id {
+		err = fmt.Errorf("manifest %s: %w", id, errDamaged)
+	}
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+// Entries reads a stored manifest one entry at a time. After an error there are
+// no more.
+func (a *Archive) Entries(id string) iter.Seq2[snapshot.Entry, error] {
+	return func(yield func(snapshot.Entry, error) bool) {
+		f, err := a.Manifest(id)
+		if err != nil {
+			yield(snapshot.Entry{}, err)
+			return
+		}
+		defer f.Close()
+		d := json.NewDecoder(f)
+		// {"entries":[ or, if there are none, {"entries":null
+		var last json.Token
+		for range 3 {
+			if last, err = d.Token(); err != nil {
+				yield(snapshot.Entry{}, fmt.Errorf("manifest %s: %w", id, err))
+				return
+			}
+		}
+		for last != nil && d.More() {
+			var e snapshot.Entry
+			if err := d.Decode(&e); err != nil {
+				yield(e, fmt.Errorf("manifest %s: %w", id, err))
+				return
+			}
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Touch renews the dates of a snapshot and returns the contents it lacks, the
+// first MaxMissing at most. If there are that many, it has not looked further.
+func (a *Archive) Touch(id string) ([]string, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.confirm(id, MaxMissing, a.Entries(id))
 }
 
 // confirm renews the dates of a stored manifest and of its contents, and lists
-// those to upload. The caller holds mu.
-func (a *Archive) confirm(id string, m snapshot.Manifest) ([]string, error) {
-	var files []snapshot.Entry
-	seen := map[string]bool{}
-	for _, e := range m.Entries {
-		if e.Link == "" && !seen[e.SHA256] {
-			seen[e.SHA256] = true
-			files = append(files, e)
+// those to upload, until there are most of them. The caller holds mu.
+func (a *Archive) confirm(id string, most int, entries iter.Seq2[snapshot.Entry, error]) (missing []string, err error) {
+	lacks := map[string]bool{}
+	files := make([]snapshot.Entry, 0, confirmBatch)
+	seen := map[string]bool{} // in files
+	confirm := func() error {
+		absent, err := a.confirmBlobs(files)
+		for _, sha := range absent {
+			if !lacks[sha] {
+				lacks[sha] = true
+				missing = append(missing, sha)
+			}
+		}
+		files = files[:0]
+		clear(seen)
+		return err
+	}
+	for e, err := range entries {
+		if err != nil {
+			return nil, err
+		}
+		if e.Link != "" || seen[e.SHA256] {
+			continue
+		}
+		seen[e.SHA256] = true
+		// Without the path, which can be long.
+		if files = append(files, snapshot.Entry{Size: e.Size, SHA256: e.SHA256}); len(files) < confirmBatch {
+			continue
+		}
+		if err := confirm(); err != nil {
+			return nil, err
+		}
+		if len(missing) >= most {
+			return missing[:most], nil
 		}
 	}
+	if err := confirm(); err != nil {
+		return nil, err
+	}
+	// Last: a Prune that reads its clock during the loop above must find the
+	// manifest, and so every content it refers to, newer than its cutoff.
+	if err := a.touch(a.manifestPath(id)); err != nil {
+		return nil, err
+	}
+	return missing[:min(len(missing), most)], nil
+}
+
+// confirmBlobs renews the dates of different contents and lists those to upload.
+func (a *Archive) confirmBlobs(files []snapshot.Entry) (missing []string, err error) {
 	// Thousands of dates take a while: several at a time, in shares of the list.
 	lacks := make([]bool, len(files))
 	share := max(minShare, (len(files)+confirmers-1)/confirmers)
@@ -164,21 +254,12 @@ func (a *Archive) confirm(id string, m snapshot.Manifest) ([]string, error) {
 		})
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	var missing []string
 	for n, e := range files {
 		if lacks[n] {
 			missing = append(missing, e.SHA256)
 		}
 	}
-	// Last: a Prune that reads its clock during the loop above must find the
-	// manifest, and so every content it refers to, newer than its cutoff.
-	if err := a.touch(a.manifestPath(id)); err != nil {
-		return nil, err
-	}
-	return missing, nil
+	return missing, errors.Join(errs...)
 }
 
 // confirmBlob renews the date of a content, or reports that it is to upload.
@@ -381,7 +462,12 @@ func (a *Archive) Prune(keep map[string]bool, minAge time.Duration) error {
 		if !keep[id] && !remove(path, d, cutoff) {
 			continue
 		}
-		m, err := a.Manifest(id)
+		var err error
+		for e, wrong := range a.Entries(id) {
+			if err = wrong; err == nil {
+				refs[e.SHA256] = true
+			}
+		}
 		switch {
 		case errors.Is(err, errDamaged):
 			if err := os.Remove(path); err != nil {
@@ -390,10 +476,6 @@ func (a *Archive) Prune(keep map[string]bool, minAge time.Duration) error {
 		case err != nil:
 			errs = append(errs, err)
 			unknown = true
-		default:
-			for _, e := range m.Entries {
-				refs[e.SHA256] = true
-			}
 		}
 	}
 

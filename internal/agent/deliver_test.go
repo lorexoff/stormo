@@ -285,6 +285,28 @@ func TestCoordinatorDiskFull(t *testing.T) {
 	}
 }
 
+// The artifacts are asked for: without them it is no success. But the result says
+// what happened, and is delivered at the first try.
+func TestCoordinatorDiskFullIsInTheResult(t *testing.T) {
+	c := newCoordinator(t)
+	c.refuse("/artifacts/", http.StatusInsufficientStorage, model.ExitInfra)
+	c.start(c.config())
+	eventually(t, "the node", func() bool { return len(c.beats()) > 0 })
+	id := c.submit(config.Job{Retry: config.RetryNever, Artifacts: []string{"out"}, Suite: &config.Suite{Type: config.SuiteJUnit, Reports: []string{"r.xml"},
+		Run: `echo x >out; echo '<testsuite><testcase name="n"/></testsuite>' >r.xml`}})
+	j := c.finished(id)
+	if o := j.Outcome; j.State != model.JobInfraFailed || o.Cause != model.CauseCoordinator || o.ExitCode != model.ExitInfra ||
+		!strings.Contains(o.Reason, "out: the coordinator's disk is full") || o.Tests == nil || o.Tests.Executed != 1 || o.Tests.Failed != 0 {
+		t.Errorf("%s %+v", j.State, o)
+	}
+	if n := len(c.got("/artifacts/")); n != 1 {
+		t.Errorf("%d uploads", n)
+	}
+	if n := len(c.got("/complete")); n != 1 {
+		t.Errorf("%d deliveries", n)
+	}
+}
+
 func TestRefusedLog(t *testing.T) {
 	for _, test := range []struct {
 		status int

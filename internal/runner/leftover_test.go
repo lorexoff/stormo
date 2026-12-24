@@ -193,7 +193,10 @@ func groupsOf(t *testing.T, ws *workspace.Workspace) []string {
 }
 
 func TestNoRecordStaysAfterAJob(t *testing.T) {
-	ws, req, log := request(t, files{"a": "x"}, config.Job{Run: "ls ../meta; sleep 30 &"})
+	// The number of the group is known, and recorded, once the command runs: on a slow
+	// machine it can look before that.
+	const recorded = "n=0; until ls ../meta | grep group-; do n=$((n+1)); [ $n -lt 100 ] || exit 1; sleep 0.05; done; "
+	ws, req, log := request(t, files{"a": "x"}, config.Job{Run: recorded + "sleep 30 &"})
 	if r := Run(context.Background(), ws, req); r.ExitCode != model.ExitOK || !strings.Contains(log.String(), "group-") {
 		t.Fatalf("got %+v\n%s", r, log)
 	}

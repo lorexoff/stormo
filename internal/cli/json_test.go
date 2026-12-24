@@ -62,6 +62,7 @@ func TestJSONIsAsDocumented(t *testing.T) {
 		"## Job": reflect.TypeFor[api.JobView](), "## Error": reflect.TypeFor[api.Error](), "## Status": reflect.TypeFor[api.Status](),
 		"## Doctor": reflect.TypeFor[diagnosis](), "## Version": reflect.TypeFor[versionInfo](),
 		"## Accesses": reflect.TypeFor[api.TokenList](), "## Audit log": reflect.TypeFor[api.AuditLog](),
+		"## Several jobs": reflect.TypeFor[api.JobList](),
 	} {
 		_, section, found := strings.Cut(doc, "\n"+title+"\n")
 		if !found {
@@ -76,6 +77,9 @@ func TestJSONIsAsDocumented(t *testing.T) {
 			}
 		}
 		_, real := fields(typ, "")
+		if title == "## Several jobs" { // each is as in "## Job", which is checked above
+			real = slices.DeleteFunc(real, func(row string) bool { return strings.HasPrefix(row, "`jobs[].") })
+		}
 		for _, row := range real {
 			if !slices.Contains(documented, row) {
 				t.Errorf("%s: not documented like this: %s", title, row)

@@ -148,18 +148,55 @@ func (t *txn) hasNode(id string) error {
 
 // SetDrained stops or resumes giving new jobs to a node. It lasts until changed.
 func (s *Store) SetDrained(ctx context.Context, id string, drained bool) error {
+	if !drained {
+		_, err := s.Resume(ctx, id)
+		return err
+	}
 	return s.write(ctx, func(t *txn) error {
-		err := t.execOne(`UPDATE nodes SET drained = ?1 WHERE id = ?2 AND drained != ?1`, drained, id)
+		err := t.execOne(`UPDATE nodes SET drained = 1 WHERE id = ? AND drained = 0`, id)
 		if errors.Is(err, ErrNotFound) {
 			return t.hasNode(id) // if it is there, it was so already
 		}
 		if err != nil {
 			return err
 		}
-		action := "node.resumed"
-		if drained {
-			action = "node.drained"
-		}
-		return t.audit(action, "node:"+id, "ok", "")
+		return t.audit("node.drained", "node:"+id, "ok", "")
 	})
+}
+
+// Resumed is what Resume found: whether the node was drained, and whose jobs it
+// takes, if it has said that yet.
+type Resumed struct {
+	Drained, Seen bool
+	Only          []string
+}
+
+// Resume gives new jobs to a drained node again. It says whose jobs these are, as
+// the row does: the list may have grown while the node was drained.
+func (s *Store) Resume(ctx context.Context, id string) (r Resumed, err error) {
+	err = s.write(ctx, func(t *txn) error {
+		stored, err := one(collect(ctx, t, scanString, `SELECT iif(last_seen = 0, '', info) FROM nodes WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		detail := ""
+		if stored != "" {
+			var info model.NodeInfo
+			if err := json.Unmarshal([]byte(stored), &info); err != nil {
+				return fmt.Errorf("node %s: %w", id, err)
+			}
+			r.Seen, r.Only = true, info.Limits.Only
+			detail = "for " + whose(r.Only)
+		}
+		err = t.execOne(`UPDATE nodes SET drained = 0 WHERE id = ? AND drained = 1`, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.Drained = true
+		return t.audit("node.resumed", "node:"+id, "ok", detail)
+	})
+	return r, err
 }

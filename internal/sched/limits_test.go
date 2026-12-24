@@ -2,6 +2,7 @@ package sched
 
 import (
 	"testing"
+	"time"
 
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
@@ -54,4 +55,37 @@ func TestNoMinimum(t *testing.T) {
 	check(t, choose(job(config.Needs{}), node("n1", unread)), wait(model.WaitResources, "n1: 0.0 GiB free disk (minimum 10.0 GiB; to lower it start the node with --min-free-disk)"))
 	none := limits(model.NodeLimits{MinDiskFree: ptr[uint64](0), MinMemoryFree: ptr(0.0), MaxLoad: ptr(1000.0)})
 	check(t, choose(job(config.Needs{}), node("n1", unread, loaded, none)), assign("n1"))
+}
+
+// Two people share the queue and the common nodes, but not their own computers.
+func TestNodeForSomeAccesses(t *testing.T) {
+	of := func(submitter string) model.Job {
+		j := job(config.Needs{})
+		j.Submitter = submitter
+		return j
+	}
+	anas := node("ana-mac", limits(model.NodeLimits{Only: []string{"ana"}}))
+	bobs := node("bob-pc", limits(model.NodeLimits{Only: []string{"bob", "carl"}}))
+	common := func(n *model.Node) { n.Heavy = 1 }
+
+	check(t, choose(of("ana"), anas, bobs), assign("ana-mac"))
+	check(t, choose(of("bob"), anas, bobs), assign("bob-pc"))
+	check(t, choose(of("carl"), anas, bobs), assign("bob-pc"))
+	// A common one spares the computer somebody sits at, even if that one is warm and idle.
+	warm := node("ana-mac", limits(model.NodeLimits{Only: []string{"ana"}}), func(n *model.Node) { n.Projects = []string{"example@ana"}; n.Info.Load = 0 })
+	check(t, choose(of("ana"), warm, node("common")), assign("common"))
+	check(t, choose(of("ana"), warm, node("common", common)), assign("ana-mac"))
+	check(t, choose(failed(of("ana"), "common", time.Hour), warm, node("common")), assign("ana-mac"))
+	check(t, choose(of("eve"), anas, node("common")), assign("common"))
+	// Nobody else waits for them: with no other node the job is refused.
+	check(t, choose(of("eve"), anas, bobs), reject(model.WaitNone, "only for others: ana-mac, bob-pc"))
+	linux := of("eve")
+	linux.Spec.Needs.OS = []string{"linux"}
+	check(t, choose(linux, anas, node("common"), bobs), reject(model.WaitNone, "common: needs linux, offers macos; only for others: ana-mac, bob-pc"))
+	forced := of("bob")
+	forced.ForcedNode = "ana-mac"
+	check(t, choose(forced, anas, bobs), reject(model.WaitNone, "ana-mac: takes only the jobs of ana"))
+	// While the common one is busy the job waits for that one, and hears of no other.
+	check(t, choose(of("eve"), anas, node("common", common)),
+		wait(model.WaitBusy, "common: already running a heavy job"))
 }

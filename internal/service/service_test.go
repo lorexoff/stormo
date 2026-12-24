@@ -106,6 +106,30 @@ func TestSystemdFileIsEscaped(t *testing.T) {
 	}
 }
 
+// What the file says is read back as it was, with all that the formats escape.
+func TestRunsAndLogAreReadBack(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		m := Manager{OS: goos, UserHome: t.TempDir()}
+		s := spec()
+		b, err := m.File(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(m.Path("agent")), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.Path("agent"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Runs("agent"); got != s.Program {
+			t.Errorf("%s: runs %q, want %q", goos, got, s.Program)
+		}
+		if got := m.Log("agent"); got != s.Log {
+			t.Errorf("%s: log %q, want %q", goos, got, s.Log)
+		}
+	}
+}
+
 func TestFileRefusesWhatCannotBeWritten(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux"} {
 		for _, bad := range []string{"a\nExecStartPre=/bin/x", "a\x00", "a\xff"} {

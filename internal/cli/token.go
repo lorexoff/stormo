@@ -97,6 +97,7 @@ func (o *outFile) discard() {
 // deliver prints an access string, or writes it to the file, and says what it is
 // for. again is what to do if that fails.
 func (a *App) deliver(o *outFile, access, what, next, again string) int {
+	access = plain(access) // it comes from the coordinator
 	if o.tmp == nil {
 		_, _ = fmt.Fprintln(a.Stdout, access)
 		a.notice("%s", next)
@@ -160,8 +161,22 @@ func (a *App) tokenCreate(ctx context.Context, name string, args []string) int {
 	if parsed, err := tlsid.ParseAccess(access); err == nil {
 		a.noticeLoopback(parsed.Host)
 	}
-	return a.deliver(o, access, pos[0], "not shown again: who gets it gives it to \"stormo connect -\"",
+	code = a.deliver(o, access, pos[0], "not shown again: who gets it gives it to \"stormo connect -\"",
 		"revoke "+pos[0]+" and create another one")
+	// The first access of another person is when a common node beside the
+	// coordinator becomes a danger.
+	if person := model.Person(pos[0]); model.Role(*role).Allows(model.RoleUser) && person != model.LocalAccess && a.besideCoordinator() {
+		file, _ := a.coordinatorAccess()
+		here := *data != "" && a.absolute(*data) == filepath.Dir(file)
+		if c != nil {
+			own, err := a.ownCoordinator()
+			here = err != nil || sameCoordinator(c.cfg, own)
+		}
+		if me := a.sender(ctx); here && me != person {
+			a.warnOpen(me)
+		}
+	}
+	return code
 }
 
 // recoverAccess creates an access in the data directory of a coordinator on this
@@ -195,7 +210,24 @@ func (a *App) tokenRevoke(ctx context.Context, name string, args []string) int {
 	if err := c.call(ctx, callLimit, "DELETE", "/v1/tokens/"+url.PathEscape(pos[0]), nil, &gone); err != nil {
 		return a.fail(exitCode(err), err)
 	}
+	scrub(&gone)
+	if gone.Jobs == nil {
+		a.notice("the coordinator is of an earlier version: the unfinished jobs of %s go on", pos[0])
+	}
 	fmt.Fprintf(a.Stdout, "access %s: revoked\n", pos[0])
+	for _, id := range gone.Jobs {
+		fmt.Fprintf(a.Stdout, "job %s: cancelled\n", id)
+	}
+	if len(gone.Others) > 0 {
+		a.notice("%s still has %s", plain(model.Person(pos[0])), strings.Join(gone.Others, ", "))
+	}
+	for _, id := range gone.Nodes {
+		if len(gone.Others) > 0 { // the computer of somebody who is still there
+			a.notice("node %s takes only jobs of names that have no valid access any more; to choose others, on that computer: stormo agent only NAMES", id)
+			continue
+		}
+		a.notice("node %s takes only jobs of names that have no valid access any more: stormo node remove %s", id, id)
+	}
 	if gone.Invitations > 0 {
 		a.notice("%d invitations of nodes that nobody had used were taken back too: for a node that is still to join, \"stormo node enroll <name>\" again",
 			gone.Invitations)
@@ -221,9 +253,7 @@ func (a *App) tokenList(ctx context.Context, name string, args []string) int {
 	if err := c.call(ctx, callLimit, "GET", "/v1/tokens", nil, &list); err != nil {
 		return a.fail(exitCode(err), err)
 	}
-	for i, t := range list.Tokens {
-		list.Tokens[i].Name, list.Tokens[i].Role, list.Tokens[i].State = plain(t.Name), model.Role(plain(string(t.Role))), plain(t.State)
-	}
+	scrub(&list)
 	if a.json {
 		a.writeJSON(list)
 		return model.ExitOK
@@ -245,3 +275,16 @@ func (a *App) tokenList(ctx context.Context, name string, args []string) int {
 
 // plain is a text of the coordinator as a part of one line.
 func plain(s string) string { return model.OneLine(s, math.MaxInt) }
+
+// scrub makes every text of an answer of the coordinator plain, also for --json:
+// an earlier one passes on what the nodes say as it is.
+func scrub(answer any) { model.Clean(answer, math.MaxInt, math.MaxInt) }
+
+// plainJob is scrub for the parts of a job that are printed within a line. The
+// rest stays: a command can have more lines, and results cleans what it prints of it.
+func plainJob(j *model.Job) {
+	for _, s := range []*string{&j.ID, &j.Project, &j.Name, &j.SnapshotID, &j.NodeID, &j.WaitReason, &j.Submitter, &j.Outcome.Stage} {
+		*s = plain(*s)
+	}
+	j.State, j.Wait = model.JobState(plain(string(j.State))), model.WaitClass(plain(string(j.Wait)))
+}

@@ -231,3 +231,89 @@ func TestPingHasALimit(t *testing.T) {
 	e.must(held.Close())
 	e.must(e.s.Ping(t.Context()))
 }
+
+// Who may use a computer grows only with an administrator.
+func TestNodeThatLetsInMoreIsDrained(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	beat := func(only ...string) {
+		t.Helper()
+		info := model.NodeInfo{OS: []string{"macos"}, Limits: model.NodeLimits{Only: only}}
+		if _, err := e.s.Heartbeat(ctx, "n1", info, nil, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func(action string) (details []string) {
+		events, _, err := e.s.Audit(ctx, time.Time{}, time.Time{}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if ev.Action == action && ev.Object == "node:n1" && ev.Outcome == "ok" {
+				details = append(details, ev.Detail)
+			}
+		}
+		return details
+	}
+	want := func(drained bool, widened ...string) {
+		t.Helper()
+		if got := rows("node.widened"); e.node("n1").Drained != drained || !slices.Equal(got, widened) {
+			t.Fatalf("drained %v, rows %q; want %v, %q", e.node("n1").Drained, got, drained, widened)
+		}
+	}
+	resume := func() {
+		t.Helper()
+		if err := e.s.SetDrained(ctx, "n1", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat("ana", "bob") // never seen before
+	beat("ana")
+	beat("ana.agent")
+	want(false)
+	beat("ana")
+	first := "ana.agent -> ana"
+	want(true, first)
+	beat("ana")
+	want(true, first)
+	resume()
+	beat("ana")
+	want(false, first)
+	beat() // everybody's
+	second := "ana -> everybody"
+	want(true, first, second)
+	beat("ana") // going back does not give it back
+	want(true, first, second)
+
+	// One row for each time it is drained, however often the list changes.
+	resume()
+	for range 10 {
+		beat("bob")
+		beat("ana")
+	}
+	third := "ana -> bob"
+	want(true, first, second, third)
+	resume()
+
+	// Drained by hand, it widens without a row: what gives it back says for whom.
+	if err := e.s.SetDrained(ctx, "n1", true); err != nil {
+		t.Fatal(err)
+	}
+	beat()
+	want(true, first, second, third)
+	resume()
+	if got, all := rows("node.resumed"), []string{"for ana", "for ana", "for ana", "for everybody"}; !slices.Equal(got, all) {
+		t.Errorf("resumed %q, want %q", got, all)
+	}
+
+	// Another machine in its place has a list of its own.
+	if err := e.s.AddNode(ctx, "n1", "h2", true); err != nil {
+		t.Fatal(err)
+	}
+	// The machine that was there cannot drain it any more.
+	if _, err := e.s.Heartbeat(ctx, "n1", model.NodeInfo{}, nil, nil, "h-n1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+	beat("bob")
+	want(false, first, second, third)
+}

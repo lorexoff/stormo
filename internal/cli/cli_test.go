@@ -96,7 +96,7 @@ func TestHelpForEveryCommand(t *testing.T) {
 func TestWrongUsageExitsWithConfig(t *testing.T) {
 	l := newLocal(t)
 	for _, args := range [][]string{
-		{}, {"nope"}, {"run"}, {"run", "a", "b"}, {"run", "lint", "--nope"}, {"wait"}, {"cancel", "1", "2"},
+		{}, {"nope"}, {"run"}, {"run", "a", "b"}, {"run", "lint", "--nope"}, {"wait"}, {"cancel"},
 		{"jobs", "x"}, {"node"}, {"node", "enroll"}, {"node", "nope", "n1"}, {"status", "x"}, {"server", "x"},
 		{"agent", "x"}, {"agent", "--max-jobs", "-1"}, {"version", "x"},
 	} {
@@ -152,6 +152,8 @@ func TestStatus(t *testing.T) {
 	}
 	w.want(model.ExitOK, "status")
 	contains(t, w.out.String(), "n1: online", "n2: offline", "docker 29.0")
+	// A node never seen has told no number of processors.
+	contains(t, w.out.String(), "\nn1: online, 8 processors, 0 heavy, 0 light, docker 29.0\n", "\nn2: offline, 0 heavy, 0 light, \n")
 	w.want(model.ExitOK, "status", "--json")
 	contains(t, w.out.String(), `"nodes"`)
 
@@ -192,7 +194,7 @@ func TestStatusListsTheUnfinishedJobs(t *testing.T) {
 	w.want(model.ExitOK, "status", "--json")
 	var s api.Status
 	if err := json.Unmarshal([]byte(w.out.String()), &s); err != nil || len(s.Jobs) != 20 || s.Queued != 21 ||
-		s.Jobs[0] != (api.ActiveJob{ID: "22", Project: "example", Name: "lint", State: model.JobQueued,
+		s.Jobs[0] != (api.ActiveJob{ID: "22", Submitter: "local", Project: "example", Name: "lint", State: model.JobQueued,
 			Wait: model.WaitResources, WaitReason: "n1: not asking for work"}) {
 		t.Errorf("%v %+v", err, s.Jobs)
 	}
@@ -504,10 +506,10 @@ func TestExistingNodeIsToldByStatus(t *testing.T) {
 		_, _ = io.WriteString(rw, body)
 	})
 	l.configure(srv.URL, "")
-	l.want(model.ExitConfig, "node", "enroll", "n1")
+	l.want(model.ExitConfig, "node", "enroll", "n1", "--common")
 	contains(t, l.errs.String(), "taken", "--replace")
 	status, body = http.StatusBadRequest, `{"error":"the name exists in another sense","exit_code":4}`
-	l.want(model.ExitConfig, "node", "enroll", "n1")
+	l.want(model.ExitConfig, "node", "enroll", "n1", "--common")
 	if strings.Contains(l.errs.String(), "--replace") {
 		t.Error(l.errs)
 	}

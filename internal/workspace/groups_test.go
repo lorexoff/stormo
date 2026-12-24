@@ -143,3 +143,27 @@ func TestEndLeftoversLooksInEveryLane(t *testing.T) {
 		}
 	}
 }
+
+// The folder of a person has an @: it is opened and gone over like the others,
+// and nothing else with one passes.
+func TestFoldersOfPeople(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"", "..", "a/b", "web@", "@ana", "web@..", "web@a/b", "web@ana@bob"} {
+		if _, err := Open(root, bad, 0); err == nil {
+			t.Errorf("opened %q", bad)
+		}
+	}
+	w, err := Open(root, "web@ana", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Of a group that has ended.
+	record := filepath.Join(w.meta, groupPrefix+"999999999")
+	if err := os.WriteFile(record, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	EndLeftovers(root)
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Errorf("the record of a person's lane was not gone over: %v", err)
+	}
+}

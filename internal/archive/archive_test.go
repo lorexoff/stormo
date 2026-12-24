@@ -3,6 +3,7 @@ package archive
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,7 +115,12 @@ func TestPutThenGet(t *testing.T) {
 	if got, err := read(a, sum("hello")); err != nil || got != "hello" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	m, err := a.Manifest(id)
+	var m snapshot.Manifest
+	f, err := a.Manifest(id)
+	if err == nil {
+		defer f.Close()
+		err = json.NewDecoder(f).Decode(&m)
+	}
 	if err != nil || m.ID() != id {
 		t.Fatalf("manifest %v, %v", m, err)
 	}
@@ -599,5 +605,87 @@ func TestPermissions(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Requests for snapshots do not wait for each other, however long one takes.
+func TestTouchesDoNotWaitForEachOther(t *testing.T) {
+	var armed atomic.Bool
+	halfway, resume := make(chan struct{}), make(chan struct{})
+	a, err := Open(t.TempDir(), func() time.Time {
+		if armed.CompareAndSwap(true, false) {
+			close(halfway)
+			<-resume
+		}
+		return time.Now()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow, small := store(t, a, "a"), store(t, a, "b")
+	armed.Store(true)
+	done := make(chan error, 31)
+	touch := func(id string) {
+		missing, err := a.Touch(id)
+		if err == nil && len(missing) > 0 {
+			err = fmt.Errorf("missing %v", missing)
+		}
+		done <- err
+	}
+	go touch(slow)
+	<-halfway
+	for range 30 {
+		go touch(small)
+	}
+	for n := range 31 {
+		if n == 30 { // all the small ones are over
+			close(resume)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%d are done, the others wait", n)
+		}
+	}
+}
+
+func TestTouchNamesSoManyMissingContents(t *testing.T) {
+	a, _, _ := open(t)
+	var contents []string
+	for i := range 2*confirmBatch + 1 {
+		contents = append(contents, fmt.Sprint(i))
+	}
+	id, missing, err := a.PutManifest(manifest(contents...))
+	if err != nil || len(missing) != len(contents) {
+		t.Fatalf("%d of %d to upload, %v", len(missing), len(contents), err)
+	}
+	if missing, err = a.Touch(id); err != nil || len(missing) != MaxMissing || missing[0] != sum("0") {
+		t.Errorf("%d missing, %v", len(missing), err)
+	}
+	// The last one alone, beyond the first batches.
+	last := contents[len(contents)-1]
+	for _, c := range contents[:len(contents)-1] {
+		if err := a.PutBlob(sum(c), strings.NewReader(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if missing, err = a.Touch(id); err != nil || !slices.Equal(missing, []string{sum(last)}) {
+		t.Errorf("%d missing, %v", len(missing), err)
+	}
+}
+
+func TestManifestWithoutEntries(t *testing.T) {
+	a, _, _ := open(t)
+	for _, m := range []snapshot.Manifest{{}, {Entries: []snapshot.Entry{}}} {
+		id, _, err := a.PutManifest(m)
+		if err != nil || id != m.ID() {
+			t.Fatal(id, err)
+		}
+		if missing, err := a.Touch(id); err != nil || len(missing) > 0 {
+			t.Errorf("missing %v, %v", missing, err)
+		}
 	}
 }

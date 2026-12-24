@@ -32,13 +32,13 @@ func (w *Workspace) RecordGroup(pid int) (forget func(), err error) {
 func EndLeftovers(root string) {
 	records, _ := fs.Glob(os.DirFS(root), "*/lane-*/meta/"+groupPrefix+"*") // only a bad pattern is an error
 	for _, record := range records {
-		project, rest, _ := strings.Cut(record, "/")
+		folder, rest, _ := strings.Cut(record, "/")
 		number, _, _ := strings.Cut(strings.TrimPrefix(rest, "lane-"), "/")
 		lane, err := strconv.Atoi(number)
 		if err != nil {
 			continue
 		}
-		w, err := Open(root, project, lane)
+		w, err := Open(root, folder, lane)
 		if err != nil {
 			continue // a job there will say it
 		}

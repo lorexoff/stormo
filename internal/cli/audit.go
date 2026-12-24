@@ -42,11 +42,7 @@ func (a *App) audit(ctx context.Context, name string, args []string) int {
 	if err := c.call(ctx, manifestLimit, "GET", fmt.Sprintf("/v1/audit?seconds=%d&until=%s", int64(since/time.Second), url.QueryEscape(until)), nil, &log); err != nil {
 		return a.fail(exitCode(err), err)
 	}
-	for i := range log.Events {
-		for _, s := range []*string{&log.Events[i].Who, &log.Events[i].Action, &log.Events[i].Object, &log.Events[i].Outcome, &log.Events[i].Detail} {
-			*s = plain(*s)
-		}
-	}
+	scrub(&log)
 	if log.More && len(log.Events) > 0 {
 		before := []string{"stormo", "audit", "--since", inDays(since), "--until", log.Events[0].Time.UTC().Format(time.RFC3339Nano)}
 		if a.json {

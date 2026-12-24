@@ -71,9 +71,21 @@ type HeartbeatRequest struct {
 	Projects []string       `json:"projects"`
 }
 
-// HeartbeatResponse lists the leases the node must stop.
+// Bound cleans and limits what a node sends at each heartbeat, before the
+// coordinator uses or keeps any of it. It cuts rather than refuse, which would
+// cost an honest node its jobs. The most are the leases: one left out is lost.
+func (r *HeartbeatRequest) Bound() {
+	r.Info.Bound()
+	model.Clean(&r.Projects, 200, 1000)
+	model.Clean(&r.Held, 64, 1000)
+}
+
+// HeartbeatResponse lists the leases the node must stop. Only repeats the list the
+// node sent in its limits: a coordinator that does not know it answers without, and
+// would give the node the jobs of everybody.
 type HeartbeatResponse struct {
 	Stop []string `json:"stop,omitempty"`
+	Only []string `json:"only,omitempty"`
 }
 
 // JobView is a job with its attempts, oldest first. Next and Check are added by
@@ -85,6 +97,14 @@ type JobView struct {
 	Comparison *Comparison `json:"comparison,omitempty"`
 	Next       *Next       `json:"next,omitempty"`
 	Check      *Check      `json:"check,omitempty"`
+}
+
+// JobList is the result of several jobs together, in the order they were asked for.
+// Only the command line makes one: ExitCode and Next are of all of them.
+type JobList struct {
+	Jobs     []JobView `json:"jobs"`
+	ExitCode int       `json:"exit_code"`
+	Next     *Next     `json:"next,omitempty"`
 }
 
 // Comparison is with the last complete run of the same suite on Commit without
@@ -127,6 +147,7 @@ type Check struct {
 // Status summarises the coordinator. Access is the one that asks.
 type Status struct {
 	Access  *OwnAccess   `json:"access,omitempty"`
+	Version string       `json:"version,omitempty"` // of the coordinator; missing from an earlier one
 	Nodes   []model.Node `json:"nodes"`
 	Queued  int          `json:"queued"`
 	Running int          `json:"running"`
@@ -138,11 +159,13 @@ const MaxActive = 20
 
 // ActiveJob is a job that is not over.
 type ActiveJob struct {
-	ID      string         `json:"id"`
-	Project string         `json:"project"`
-	Name    string         `json:"name"`
-	State   model.JobState `json:"state"`
-	NodeID  string         `json:"node_id,omitempty"`
+	ID string `json:"id"`
+	// Submitter is the access that sent it.
+	Submitter string         `json:"submitter,omitempty"`
+	Project   string         `json:"project"`
+	Name      string         `json:"name"`
+	State     model.JobState `json:"state"`
+	NodeID    string         `json:"node_id,omitempty"`
 	// Why a queued job waits, as in model.Job.
 	Wait       model.WaitClass `json:"wait,omitempty"`
 	WaitReason string          `json:"wait_reason,omitempty"`
@@ -169,9 +192,24 @@ type TokenResponse struct {
 	Access string `json:"access"`
 }
 
+// ResumeResponse tells whether a node was drained, and whose jobs it takes, if it
+// has said that yet: Only is as in model.NodeLimits. A coordinator of 0.1.0 answers
+// without content.
+type ResumeResponse struct {
+	Drained bool     `json:"drained"`
+	Seen    bool     `json:"seen"`
+	Only    []string `json:"only,omitempty"`
+}
+
 // RevokeResponse tells what went with an access: the invitations of nodes, if it
 // was an admin. LastAdmin is there if all the admins left expire: the last to.
+// Jobs are the unfinished ones, now cancelled, and Nodes those that work only for
+// names of which no access is valid any more. Others are the valid accesses of the
+// same person.
 type RevokeResponse struct {
+	Jobs        []string   `json:"jobs"` // never null: one of 0.1.0, which cancels none, leaves it out
+	Nodes       []string   `json:"nodes,omitempty"`
+	Others      []string   `json:"others,omitempty"`
 	Invitations int        `json:"invitations"`
 	LastAdmin   *OwnAccess `json:"last_admin,omitempty"`
 }

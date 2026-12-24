@@ -220,7 +220,7 @@ func (a *App) server(ctx context.Context, name string, args []string) int {
 		return a.fail(model.ExitConfig, err)
 	}
 	logger := slog.New(slog.NewTextHandler(a.Stderr, nil))
-	core, err := server.NewCore(server.Config{DataDir: f.data, APIToken: token, Log: logger,
+	core, err := server.NewCore(server.Config{DataDir: f.data, APIToken: token, Log: logger, Version: a.release(),
 		KeepSnapshots: f.keepSnapshots, KeepFiles: f.keepFiles, KeepHistory: f.keepHistory})
 	if err != nil {
 		return a.fail(model.ExitConfig, err)
@@ -336,7 +336,8 @@ func serve(ctx context.Context, l net.Listener, h http.Handler, errorLog *log.Lo
 		}),
 		BaseContext:       func(net.Listener) context.Context { return requests },
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute, // no read or write limit: uploads and polls are long
+		MaxHeaderBytes:    16 << 10,        // the longest has the path of an artifact, 3 KiB when escaped
+		IdleTimeout:       2 * time.Minute, // no read or write limit: polls are long, and the handler limits the bodies
 		ErrorLog:          errorLog,
 	}
 	served := make(chan error, 1)
@@ -364,16 +365,29 @@ func serve(ctx context.Context, l net.Listener, h http.Handler, errorLog *log.Lo
 type agentConfig struct {
 	Coordinator string `yaml:"coordinator"`
 	Fingerprint string `yaml:"fingerprint,omitempty"` // empty: a certificate the system trusts
-	Token       string `yaml:"token"`
-	Code        string `yaml:"code,omitempty"` // SHA-256 of the code it joined with
+	// Only is whose jobs this computer takes, the one place that says it. Missing:
+	// everybody's. It is written before the token: a file that was cut before the end
+	// of the list has no token, and is not valid.
+	Only  []string `yaml:"only,omitempty"`
+	Token string   `yaml:"token"`
+	Code  string   `yaml:"code,omitempty"` // SHA-256 of the code it joined with
 }
 
+// loadAgentConfig reads the file. An empty list is an error: taken for none, it
+// would open a computer that somebody meant to keep. A list comes with an error too,
+// if only the rest is wrong.
 func loadAgentConfig(path string) (agentConfig, error) {
-	var cfg agentConfig
+	missing := []string{""}
+	cfg := agentConfig{Only: missing}
 	if err := readYAML(path, &cfg); err != nil {
-		return cfg, err
+		return agentConfig{}, err
 	}
 	var err error
+	if len(cfg.Only) > 0 && &cfg.Only[0] == &missing[0] {
+		cfg.Only = nil
+	} else if cfg.Only, err = tlsid.ParseOnly(strings.Join(cfg.Only, ",")); err != nil {
+		return agentConfig{}, fmt.Errorf("%s: only: it must be a list such as [ana, bob]: %w; without that line the computer takes the jobs of everybody", path, err)
+	}
 	if cfg.Coordinator, err = checkConnection(cfg.Coordinator, cfg.Fingerprint, cfg.Token); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
@@ -405,6 +419,7 @@ func (a *App) oldSecrets() error {
 
 type agentFlags struct {
 	join, pathExtra string
+	only            []string // with join
 	maxJobs         int
 	limits          model.NodeLimits
 }
@@ -432,6 +447,7 @@ func (a *App) agentFlags(name string) (*flag.FlagSet, *agentFlags) {
 		return nil
 	})
 	number("min-free-memory", 100, func(v float64) error { v /= 100; f.limits.MinMemoryFree = &v; return nil })
+	fl.Var(onlyFlag(&f.only), "only", "")
 	fl.StringVar(&f.limits.Power, "power", model.PowerWarn, "")
 	return fl, f
 }
@@ -439,6 +455,10 @@ func (a *App) agentFlags(name string) (*flag.FlagSet, *agentFlags) {
 func (f *agentFlags) check() error {
 	if f.maxJobs < 0 {
 		return errors.New("--max-jobs must not be negative")
+	}
+	if len(f.only) > 0 && f.join == "" {
+		return fmt.Errorf("--only goes with --join. A computer that is a node already keeps the choice in a file, for every start: "+
+			"stormo agent only %s", strings.Join(f.only, ","))
 	}
 	if p := f.limits.Power; p != model.PowerIgnore && p != model.PowerWarn && p != model.PowerRequire {
 		return fmt.Errorf("--power %q: it must be ignore, warn or require", p)
@@ -463,7 +483,7 @@ func (a *App) agent(ctx context.Context, name string, args []string) int {
 	var err error
 	if f.join != "" {
 		// Last of the checks: it uses the code up.
-		if cfg, err = a.join(ctx, base, f.join); err != nil {
+		if cfg, err = a.join(ctx, base, f.join, f.only); err != nil {
 			code := model.ExitConfig
 			if r := (*refusal)(nil); errors.As(err, &r) {
 				code = r.code
@@ -480,10 +500,18 @@ func (a *App) agent(ctx context.Context, name string, args []string) int {
 		}
 	}
 	a.notice("agent started for %s", cfg.Coordinator)
+	a.notice("%s", whoseJobs(cfg.Only))
+	var asking sync.WaitGroup
+	defer asking.Wait()
+	known, stopAsking := context.WithCancel(ctx)
+	defer stopAsking()
+	asking.Go(func() { a.warnOnceKnown(known) })
+	f.limits.Only = cfg.Only
 	err = agent.Run(ctx, agent.Config{
-		URL: cfg.Coordinator, Fingerprint: cfg.Fingerprint, Token: cfg.Token, MaxJobs: f.maxJobs, Limits: f.limits, SecretsDir: a.secretsDir(), Hide: a.ownSecrets,
+		Only: func() ([]string, error) { cfg, err := a.nodeConfig(); return cfg.Only, err },
+		URL:  cfg.Coordinator, Fingerprint: cfg.Fingerprint, Token: cfg.Token, MaxJobs: f.maxJobs, Limits: f.limits, SecretsDir: a.secretsDir(), Hide: a.ownSecrets,
 		WorkRoot: filepath.Join(base, "work"), SpoolDir: filepath.Join(base, "spool"),
-		Detect: a.detect, Log: slog.New(slog.NewTextHandler(a.Stderr, nil)),
+		Detect: a.detect, Version: a.release(), Log: slog.New(slog.NewTextHandler(a.Stderr, nil)),
 	})
 	if err != nil {
 		return a.fail(model.ExitConfig, err)

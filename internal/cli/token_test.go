@@ -135,8 +135,8 @@ func TestRefusedAccessNamesAnAdministrator(t *testing.T) {
 func TestRevokingAnAdminTakesTheInvitationsBack(t *testing.T) {
 	w := newWorld(t)
 	bad := w.as("bad", "admin")
-	bad.want(model.ExitOK, "node", "enroll", "n1")
-	bad.want(model.ExitOK, "node", "enroll", "n2")
+	bad.want(model.ExitOK, "node", "enroll", "n1", "--common")
+	bad.want(model.ExitOK, "node", "enroll", "n2", "--common")
 	w.want(model.ExitOK, "token", "revoke", "bad")
 	contains(t, w.errs.String(), "2 invitations")
 	w.as("bob", "user")

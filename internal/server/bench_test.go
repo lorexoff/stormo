@@ -18,6 +18,7 @@ import (
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/snapshot"
+	"github.com/lorexoff/stormo/internal/store"
 )
 
 // benchCore is a coordinator as in production: real clock, synced database.
@@ -202,4 +203,63 @@ func BenchmarkContents(b *testing.B) {
 			})
 		}
 	})
+}
+
+// BenchmarkQueue makes one pass over 5,000 waiting jobs of three people, from 40
+// folders or each from its own, sent by enough accesses for the limit of each: when no node can take any, and when the first goes.
+func BenchmarkQueue(b *testing.B) {
+	for _, folders := range []int{40, 5000} {
+		c, err := NewCore(Config{DataDir: b.TempDir(), Unsynced: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer c.Close()
+		ctx := b.Context()
+		beat := func() {
+			for i := range 10 {
+				if _, err := c.Heartbeat(ctx, fmt.Sprintf("n%d", i), api.HeartbeatRequest{Info: healthy()}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		for i := range 10 {
+			if _, err := c.AddNode(ctx, fmt.Sprintf("n%d", i), false); err != nil {
+				b.Fatal(err)
+			}
+		}
+		beat()
+		for i := range 5000 {
+			if _, _, err := c.store.Enqueue(ctx, store.NewJob{Project: "example", Name: "test", Submitter: fmt.Sprintf("%s.%d", []string{"ana", "ana.agent", "bob", "carl"}[i%4], i/4%2),
+				Source: fmt.Sprintf("/src/%d", i%folders), Spec: config.Job{Run: "true", Weight: config.WeightHeavy}}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := c.Dispatch(ctx); err != nil { // it writes why each one waits
+			b.Fatal(err)
+		}
+		b.Run(fmt.Sprintf("%d folders/nothing", folders), func(b *testing.B) {
+			beat()
+			for b.Loop() {
+				if err := c.Dispatch(ctx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("%d folders/one", folders), func(b *testing.B) {
+			beat()
+			for b.Loop() {
+				a, err := c.TryPoll(ctx, "n0")
+				if err != nil || a == nil {
+					b.Fatal(a, err)
+				}
+				b.StopTimer()
+				// Confirmed and failed for a reason that puts it back in the queue would
+				// bar the node for a while: a cancelled job leaves the others as they are.
+				if err := c.Cancel(ctx, a.Job.ID); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
+	}
 }

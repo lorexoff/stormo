@@ -13,7 +13,12 @@ point: who can send a job, who can read a result, and that nobody in between can
 | Everybody | the administrators | they decide who gets in |
 
 So people who share a coordinator trust each other. For groups that do not, make separate coordinators with separate
-nodes: there are no walls between projects.
+nodes: there are no walls between projects, or between people whose jobs run on the same node.
+
+A node can be [reserved to some people](office.md). The list is on the node, which checks it too, but who sent a job is
+what the coordinator says: **who controls the coordinator can run code on every node.** The list looks at who sends a
+job, not at who wrote the code. The node checks before it accepts a job, and joining again, a restart or a list that
+cannot be read never open it.
 
 ## What a job can reach
 
@@ -25,7 +30,10 @@ To narrow this:
 
 - run the agent as a user of its own, with no other files and no access as a client;
 - on a node that also sends jobs, use an access with the role `user`, not the administrator's;
-- put on a node only the secrets that its jobs need.
+- put on a node only the secrets that its jobs need;
+- keep your own computer [for your own jobs](office.md), and let the others use the common nodes only;
+- never leave common the computer of the coordinator: who can read its data can become its administrator;
+- under WSL, [close the Windows disk](office.md#what-it-does-not-protect-from).
 
 Processes that a job leaves behind are ended with it, unless they leave its process group on purpose.
 
@@ -43,11 +51,15 @@ a node with Docker.
 |---|---|---|---|
 | See nodes, jobs, logs, artifacts and metrics of everybody | yes | yes | yes |
 | Send jobs | | yes | yes |
-| Cancel jobs | | its own | all |
+| Cancel jobs | | its own and those under its name | all |
 | Add, drain and remove nodes, make and revoke accesses, read the audit log | | | yes |
 
 The token of a node is none of these: with it one can only ask for jobs, get their code and deliver their results. It
 does not open what clients use, and no access opens what nodes use.
+
+The coordinator records a success only if the exit code and, for a suite, the numbers of its tests show it. This stops a
+node with a defect, not a dishonest one, which can invent the numbers. A node that ends its jobs early looks faster in
+`stormo status`; that decides nothing.
 
 Without a token one can ask whether the coordinator is alive (`/healthz`, `/readyz`) and try to join with a code.
 
@@ -59,6 +71,10 @@ Without a token one can ask whether the coordinator is alive (`/healthz`, `/read
 - The coordinator listens on its own computer only, until you give `--listen`. The open port needs no other protection
   to keep strangers out, but do not put it on the internet without a reason: a VPN or a firewall costs little.
 - Clients and nodes do not use the proxy of the system to reach the coordinator.
+- A request has limits: 16 KiB of headers, 30 s for a body to arrive, 60 s for a list of files, and a transfer that
+  stands still for 60 s is cut, also an answer that nobody reads.
+- With less than 2 GiB free on its disk the coordinator takes no code and no job, with less than 1 GiB no
+  artifact, with less than 256 MiB no log. It always takes results.
 
 ## Tokens
 
@@ -72,7 +88,10 @@ Without a token one can ask whether the coordinator is alive (`/healthz`, `/read
   with another name would go with the code.
 - The string for a node holds a code instead, good once and for 15 minutes. The node makes its token itself.
 - Files with a token, key or secret have mode 600, their folders 700, and Stormo refuses to read one that others can.
-- Revoking an access ends its open requests too. After a restore, an access that was revoked after the copy [is valid
+- Revoking an access ends its open requests and cancels its unfinished jobs. An access that expires does not stop the
+  jobs already sent.
+- Who can read the state sees the list of each node, also which of its names have no valid access.
+- After a restore, an access that was revoked after the copy [is valid
   again](operations.md#restore).
 
 ## Secrets
@@ -99,11 +118,16 @@ This is a help against accidents. Code that wants to send a secret out can.
 |---|---|---|
 | Client | logs and artifacts of its runs, in `~/.stormo/runs` | 30 days |
 | Coordinator | code, logs, artifacts, history, audit log | [see operations](operations.md#what-is-deleted) |
-| Node | the last copy of each project, with its caches, in `~/.stormo/agent/work` | until you delete it |
+| Node | the last copy of each project for each person, with its caches, in `~/.stormo/agent/work` | until you delete it |
 
 None of this is encrypted by Stormo. If the disk can be stolen, encrypt the disk.
 
 The audit log has who did what and when: it never has tokens, secrets or text from the tests.
+
+## Text from the nodes
+
+What a node says about itself is cut and made one line by the coordinator, and again by the command line: it cannot
+write in your terminal. A node with a list that is not valid gets no job.
 
 ## Text from the tests
 

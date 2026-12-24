@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lorexoff/stormo/internal/config"
@@ -20,6 +21,8 @@ const (
 	idempotencyPeriod = 24 * time.Hour
 	// Assignments in a row that may expire unconfirmed before the job ends.
 	maxUnconfirmed = 10
+	// MaxUnfinished is how many jobs of an access can be queued or running.
+	MaxUnfinished = 1000
 )
 
 // NewJob is what a submission asks for.
@@ -36,7 +39,11 @@ type NewJob struct {
 
 // Enqueue adds a job. It returns an existing one instead when the submission
 // repeats an idempotency key or, unless Fresh, when the same submitter has the
-// same content (Key) queued or running.
+// same content (Key) queued or running. If the submitter has MaxUnfinished jobs
+// already, a new one is ErrTooMany.
+//
+// The submitter is the access that ctx names, see As: a revocation has cancelled
+// what there was, and write lets nothing come after it.
 func (s *Store) Enqueue(ctx context.Context, j NewJob) (id string, existed bool, err error) {
 	spec, err := json.Marshal(j.Spec)
 	if err != nil {
@@ -49,12 +56,19 @@ func (s *Store) Enqueue(ctx context.Context, j NewJob) (id string, existed bool,
 		}
 	}
 	err = s.write(ctx, func(t *txn) error {
-		var err error
 		if id, err = existing(ctx, t, t.now, j); err == nil {
 			existed = true
 			return nil
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
+		}
+		var unfinished int
+		if err := t.QueryRowContext(t.ctx, `SELECT count(*) FROM jobs WHERE state IN ('queued', 'running') AND submitter = ?`,
+			j.Submitter).Scan(&unfinished); err != nil {
+			return err
+		}
+		if unfinished >= MaxUnfinished {
+			return ErrTooMany
 		}
 		res, err := t.ExecContext(t.ctx, `INSERT INTO jobs (project, name, snapshot_id, key, idempotency_key, submitter, source,
 			setup, forced_node, fresh, spec, wait_since, created, commit_id, dirty, only)
@@ -247,6 +261,9 @@ func (s *Store) Confirm(ctx context.Context, nodeID, lease string) error {
 // suspect attempt resumes, ahead of an assignment nobody confirmed yet. The
 // node must stop the leases returned. With the hash of a token, "" for none, the
 // node must still have that one: it may have been replaced since it was checked.
+//
+// A node that takes the jobs of somebody whose jobs it did not take is drained, by
+// the same write: who may use a computer grows only with an administrator.
 func (s *Store) Heartbeat(ctx context.Context, nodeID string, info model.NodeInfo, projects, held []string, tokenHash string) (stop []string, err error) {
 	infoJSON, err := json.Marshal(info)
 	if err != nil {
@@ -257,6 +274,9 @@ func (s *Store) Heartbeat(ctx context.Context, nodeID string, info model.NodeInf
 		return nil, err
 	}
 	err = s.write(ctx, func(t *txn) error {
+		if err := t.drainIfWidened(nodeID, info.Limits.Only, tokenHash); err != nil {
+			return err
+		}
 		if err := t.execOne(`UPDATE nodes SET info = ?1, projects = ?2, last_seen = ?3 WHERE id = ?4 AND (?5 = '' OR token_hash = ?5)`,
 			string(infoJSON), string(projectsJSON), stamp(t.now), nodeID, tokenHash); err != nil {
 			return err
@@ -275,6 +295,44 @@ func (s *Store) Heartbeat(ctx context.Context, nodeID string, info model.NodeInf
 		return nil, err
 	}
 	return stop, nil
+}
+
+// drainIfWidened compares the list of a node with that of its last heartbeat. The
+// info of one that was never seen, or was replaced since, is empty and has none.
+// A node that is drained already gets no row, or one that changes its list all the
+// time would fill the audit log: Resume says what it is given back with.
+func (t *txn) drainIfWidened(nodeID string, only []string, tokenHash string) error {
+	stored, err := one(collect(t.ctx, t, scanString,
+		`SELECT info FROM nodes WHERE id = ?1 AND (?2 = '' OR token_hash = ?2)`, nodeID, tokenHash))
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var last model.NodeInfo
+	if err := json.Unmarshal([]byte(stored), &last); err != nil {
+		return fmt.Errorf("node %s: %w", nodeID, err)
+	}
+	if !model.Widens(last.Limits.Only, only) {
+		return nil
+	}
+	err = t.execOne(`UPDATE nodes SET drained = 1 WHERE id = ? AND drained = 0`, nodeID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return t.audit("node.widened", "node:"+nodeID, "ok", whose(last.Limits.Only)+" -> "+whose(only))
+}
+
+// whose is a list of a node for the audit log.
+func whose(only []string) string {
+	if len(only) == 0 {
+		return "everybody"
+	}
+	return strings.Join(only, ",")
 }
 
 func (t *txn) renew(nodeID, lease string) error {
@@ -301,8 +359,22 @@ func (t *txn) renew(nodeID, lease string) error {
 		stamp(t.now.Add(model.LeasePeriod)), lease)
 }
 
+// unproved returns why a success does not hold, or "". The coordinator takes no
+// green from a node that its own numbers do not show.
+func unproved(spec config.Job, o model.Outcome) string {
+	t := o.Tests
+	switch {
+	case o.ExitCode != 0:
+		return "reported a success with exit code " + strconv.Itoa(o.ExitCode)
+	case spec.Suite != nil && (t == nil || t.Executed <= 0 || t.Failed > 0 || len(t.Failures) > 0 || len(t.Problems) > 0 || t.Incomplete):
+		return "reported a success that its tests do not show"
+	}
+	return ""
+}
+
 // Complete records the result of a started or suspect attempt. Repeating the
-// same delivery is not an error and changes nothing.
+// same delivery is not an error and changes nothing. A success that its tests do
+// not show is recorded as a fault of the node.
 func (s *Store) Complete(ctx context.Context, nodeID, lease string, o model.Outcome) error {
 	if o.Success {
 		o.Cause = model.CauseNone
@@ -311,6 +383,17 @@ func (s *Store) Complete(ctx context.Context, nodeID, lease string, o model.Outc
 		a, err := t.held(nodeID, lease)
 		if err != nil {
 			return err
+		}
+		// Before the states, so that a repeated delivery is changed in the same way.
+		if o.Success {
+			j, err := getJob(ctx, t, a.JobID)
+			if err != nil {
+				return err
+			}
+			if why := unproved(j.Spec, o); why != "" {
+				o.Success, o.Cause, o.ExitCode, o.Stage = false, model.CauseTool, model.ExitInfra, "verify"
+				o.Reason = "node " + nodeID + " " + why
+			}
 		}
 		switch a.State {
 		case model.AttemptStarted, model.AttemptSuspect:
@@ -358,9 +441,10 @@ func (s *Store) Cancel(ctx context.Context, jobID string) error {
 	return s.cancel(ctx, jobID, func(model.Job) bool { return true })
 }
 
-// CancelOwn is Cancel for a job of that submitter; any other is ErrNotOwner.
+// CancelOwn is Cancel for a job of an access that submitter covers; any other is
+// ErrNotOwner.
 func (s *Store) CancelOwn(ctx context.Context, jobID, submitter string) error {
-	return s.cancel(ctx, jobID, func(j model.Job) bool { return j.Submitter == submitter })
+	return s.cancel(ctx, jobID, func(j model.Job) bool { return model.Covers(submitter, j.Submitter) })
 }
 
 func (s *Store) cancel(ctx context.Context, jobID string, may func(model.Job) bool) error {
@@ -377,6 +461,23 @@ func (s *Store) cancel(ctx context.Context, jobID string, may func(model.Job) bo
 		}
 		return t.closeJob(j.ID, model.JobCancelled, model.Outcome{ExitCode: model.ExitJobFailed, Reason: "cancelled"})
 	})
+}
+
+// cancelJobsOf closes the queued and running jobs of an access and returns their
+// ids.
+func (t *txn) cancelJobsOf(submitter string) ([]string, error) {
+	ids, err := collect(t.ctx, t, scanString,
+		`SELECT id FROM jobs WHERE state IN ('queued', 'running') AND submitter = ? ORDER BY id`, submitter)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		o := model.Outcome{ExitCode: model.ExitJobFailed, Reason: "cancelled: access " + submitter + " was revoked"}
+		if err := t.closeJob(id, model.JobCancelled, o); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // RemoveNode forgets a node and releases its jobs at once.

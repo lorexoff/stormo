@@ -43,10 +43,13 @@ jobs:
 In the tables, a path is written from the root of the project, with `/`. A path that is absolute, or has `..` or `\`,
 is refused everywhere. In a pattern `*` stays inside a folder, and `**` does not.
 
+The coordinator takes 64 KiB at most for the commands, variables and lists of one job: move long scripts into files of
+the project.
+
 | Key | Type | Default | Meaning, and what is refused |
 |---|---|---|---|
 | `version` | integer | 1 | Format of the file. Any other number is refused |
-| `project` | string | none, needed | Name of the project. Lowercase letters, digits, `.`, `_` and `-`, 63 at most, starting with a letter or digit. Two projects with one name share folders and secrets on the nodes |
+| `project` | string | none, needed | Name of the project. Lowercase letters, digits, `.`, `_` and `-`, 63 at most, starting with a letter or digit. Two projects with one name share secrets on the nodes, and the folder of each person |
 | `setup` | string or map | none | Command that prepares the project, or the three keys below. It runs in the root, before the first job, and again only when [something it depends on](#the-two-setups) changes |
 | `setup.run` | string | none | The command. A `setup` with other keys and no `run` is refused |
 | `setup.secrets` | list of strings | none | [Secrets](#secrets) it gets |
@@ -298,9 +301,11 @@ fallback: never
 `fallback` is the one to change by hand, and `coordinator` when its [address](operations.md#another-address) does. A
 job with services runs on this computer only with `--allow-local-services`.
 
-A node has a file of its own, `~/.stormo/agent/config.yaml`, with `coordinator`, `fingerprint`, `token` and `code`, a
-hash of the code it joined with. `stormo agent --join -` writes it. Change only `coordinator`, if the
-[address](operations.md#another-address) does.
+A node has a file of its own, `~/.stormo/agent/config.yaml`, with `coordinator`, `fingerprint`, `token`, `code`, a
+hash of the code it joined with, and `only`, whose jobs it takes, such as `[ana, bob]`. `stormo agent --join -` writes
+it. Change only `coordinator`, if the [address](operations.md#another-address) does, and `only`, better with
+`stormo agent only ana,bob`: the agent reads it again by itself. Without `only` the node takes the jobs of everybody.
+With an `only` that is empty or cannot be read it takes nobody's.
 
 ## Variables of Stormo
 

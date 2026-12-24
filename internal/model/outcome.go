@@ -23,6 +23,10 @@ const (
 	maxFailures = 64 << 10 // bytes of all the failures together
 	maxTools    = 32
 	maxTool     = 100 // bytes of a name or version
+	maxStage    = 40
+	// Bytes of a reason or a summary. An agent cuts them at half of this, and may
+	// add the names of what it could not deliver.
+	maxOutcomeText = 64 << 10
 )
 
 // Tests is what the reports of a suite say.
@@ -119,9 +123,15 @@ func (f Failure) String() string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "  ")
 }
 
-// Bound cleans and limits what the outcome says about tests and tools. Doing it
-// again changes nothing.
+// Bound cleans and limits what the outcome says about tests and tools, and cuts its
+// text. Doing it again changes nothing.
 func (o *Outcome) Bound() {
+	o.Stage = OneLine(o.Stage, maxStage)
+	for _, text := range []*string{&o.Reason, &o.Summary} {
+		if len(*text) > maxOutcomeText {
+			*text = strings.ToValidUTF8((*text)[:maxOutcomeText], "")
+		}
+	}
 	if o.Tests != nil {
 		t := *o.Tests // that of the caller stays as it is
 		t.Executed, t.Failed, t.Skipped, t.Warnings = max(0, t.Executed), max(0, t.Failed), max(0, t.Skipped), max(0, t.Warnings)

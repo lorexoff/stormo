@@ -44,10 +44,12 @@ alone. [Everybody else](#another-person-or-computer-that-sends-jobs) gets a stri
 ```console
 $ stormo node enroll n1 --out n1.access
 stormo: access strings give 127.0.0.1:7711, which works on this machine only: for other machines start the server with --listen (for example --listen :7711) and --url, the address they use
+stormo: n1 will take the jobs of everybody, unless its computer says otherwise: "stormo agent only NAMES" there
 stormo: access string of n1 written to n1.access, valid for 15 minutes and once: on the new node, give it to "stormo agent --join -"
 $ stormo agent --join - < n1.access
 stormo: n1 has joined https://127.0.0.1:7711
 stormo: agent started for https://127.0.0.1:7711
+stormo: this computer runs the jobs of everybody
 ```
 
 The node works while this command runs. `n1.access` is of no more use: delete it. The next time, start the node with
@@ -209,9 +211,10 @@ same version of Stormo:
 stormo connect - < ben.access
 ```
 
-For the second computer of yours, do the same with a name such as `laptop`. The other roles, and how to end an access,
-are in [operations](operations.md#accesses). Before you let somebody in, read [the security model](security-model.md):
-who can send a job can do on your nodes what you can.
+For the second computer of yours, do the same with a name such as `local.laptop`: what stands before the dot is the
+person, here `local`. The other roles, and how to end an access, are in [operations](operations.md#accesses). Before you
+let somebody in, read [the security model](security-model.md): who can send a job can do on your nodes what you can. To keep your computer for your own jobs while others share the
+coordinator, see [share computers in an office](office.md).
 
 ## Start by itself
 

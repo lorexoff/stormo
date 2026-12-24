@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -120,8 +122,9 @@ func sum(s string) string {
 // returns its configuration. The token is made and saved here before its hash
 // is sent, so that an exchange whose answer was lost can be repeated, also by
 // another run of the command. It stays apart until the coordinator has accepted
-// it: a refusal leaves alone what this machine was before.
-func (a *App) join(ctx context.Context, base, arg string) (agentConfig, error) {
+// it: a refusal leaves alone what this machine was before. only is what was typed
+// about whose jobs it takes, see listAtJoin.
+func (a *App) join(ctx context.Context, base, arg string, only []string) (agentConfig, error) {
 	var none agentConfig
 	access, err := a.access(arg)
 	if err == nil && access.Node == "" {
@@ -143,17 +146,35 @@ func (a *App) join(ctx context.Context, base, arg string) (agentConfig, error) {
 		return none, err
 	}
 	defer unlock()
+	settled, err := a.lockChoice()
+	if err != nil {
+		return none, err
+	}
+	defer settled()
 
 	path, pending := filepath.Join(base, "config.yaml"), filepath.Join(base, joiningName)
 	code := sum(access.Secret)
 	if cfg, err := loadAgentConfig(path); err == nil && cfg.Code == code {
-		return cfg, nil // the same command again, as a service does
+		// The same command again, as a service does. The file may say something else
+		// by now, and it is the one that counts.
+		if len(only) > 0 && !slices.Equal(only, cfg.Only) {
+			return none, fmt.Errorf("this computer has joined already, and %s: to change that, stormo agent only %s; then start it without --join and --only",
+				strings.TrimPrefix(whoseJobs(cfg.Only), "this computer "), strings.Join(only, ","))
+		}
+		return cfg, nil
+	}
+	var proposed []string
+	if access.Only != "" {
+		proposed = strings.Split(access.Only, ",")
+	}
+	if only, err = listAtJoin(only, proposed, path, pending); err != nil {
+		return none, err
 	}
 	cfg, err := loadAgentConfig(pending)
 	if err != nil || cfg.Code != code {
 		cfg = agentConfig{Token: newToken(), Code: code}
 	}
-	cfg.Coordinator, cfg.Fingerprint = coordinatorOf(access), access.Fingerprint
+	cfg.Coordinator, cfg.Fingerprint, cfg.Only = coordinatorOf(access), access.Fingerprint, only
 	if err := writeYAML(pending, cfg); err != nil {
 		return none, err
 	}
@@ -186,6 +207,8 @@ func (a *App) join(ctx context.Context, base, arg string) (agentConfig, error) {
 		return none, fmt.Errorf("%s has joined but this could not be saved, run the same command again: %w", access.Node, err)
 	}
 	_ = os.Remove(pending) // the next join replaces it
+	// Only to be shown.
+	_ = os.WriteFile(a.nodeNameFile(), []byte(access.Node+"\n"), 0o600)
 	a.notice("%s has joined %s", access.Node, cfg.Coordinator)
 	return cfg, nil
 }

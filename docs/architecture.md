@@ -22,7 +22,7 @@ client           queue, results,     folders of the projects,
 2. **Queue.** The coordinator checks the job again and refuses it at once if no node could ever run it. The same job
    on the same code, sent again by the same access while the first is not over, is the same job: the second command
    waits for it too.
-3. **Choice.** The oldest job goes first, if a node can take it: see below.
+3. **Choice.** People take turns, and so do the folders of each: see below.
 4. **Run.** The node brings its folder of the project up to date, runs [the setup](configuration.md#the-two-setups) if
    needed, starts the services, runs the command and reads the reports. One runner does this, on a node and on your
    own computer.
@@ -31,14 +31,26 @@ client           queue, results,     folders of the projects,
 
 Closing the client stops none of this.
 
+## Which job
+
+1. The person served least recently: `ana` and `ana.agent` are one. A node that takes only one's own jobs costs no turn.
+2. Of that person, a job without `--node` that at most one common node could ever run: elsewhere it cannot go.
+3. Then the folder served least recently, and there the oldest job. One that no node can take now is passed over.
+
+Who is new enters behind. After a restart of the coordinator all are new, and enter in the order of their jobs.
+
+One large burst from one folder can wait longer than it would with the oldest job first.
+
 ## Which node
 
-A node is **suitable** if it has the system, tools, devices and secrets that the job needs. A job without any suitable
-node is refused with exit code 3. Among the suitable ones, a node can be **used now** if it is online, not drained,
+A node is **suitable** if it takes the jobs of this person and has the system, tools, devices and secrets that the job
+needs. A job without any suitable node is refused with exit code 3; the answer ends with the nodes that are only for
+others. While a job waits, its reason does not name those. Among the suitable ones, a node can be **used now** if it is online, not drained,
 has a free place and enough disk, and for a heavy job also enough free memory and processor.
 
-Of those that can be used now, Stormo prefers one on which this job has not failed, then one that has the folder of
-the project ready, then the least loaded.
+Of those that can be used now, Stormo prefers one on which this job has not failed, then a common one, which spares the
+computer that somebody sits at, then one that has the folder of the project ready for this person, then the one that
+runs the fewest jobs, then the one with the most processors, then the least loaded.
 
 While none can be used, the job waits:
 
