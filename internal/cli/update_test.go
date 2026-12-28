@@ -814,6 +814,7 @@ func TestUpdateOfAProgramReplacedMeanwhile(t *testing.T) {
 	u := newUpdated(t, "linux")
 	u.publish("v0.3.2", "")
 	u.answers = func() {
+		u.answers = nil // once: Linux gives the number of a deleted file to the next one, and here no process keeps the first
 		write(t, u.path+".new", program("v0.3.1", ""), 0o755)
 		if err := os.Rename(u.path+".new", u.path); err != nil {
 			t.Fatal(err)

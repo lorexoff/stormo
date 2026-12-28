@@ -247,6 +247,9 @@ func download(ctx context.Context, w io.Writer, from string, limit int64) error 
 		return failed(errors.New(resp.Status))
 	}
 	err = copyUpTo(w, heardReader{resp.Body, quiet}, from, limit)
+	if err == nil {
+		err = context.Cause(ctx) // the body can also end well in the moment it is cut
+	}
 	var no *refused
 	if err != nil && !errors.As(err, &no) {
 		return failed(err)
