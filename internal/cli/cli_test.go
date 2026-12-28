@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/lorexoff/stormo/internal/api"
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/tlsid"
 )
 
 // A broken configuration is not an unreachable coordinator.
@@ -147,13 +149,13 @@ func TestStatus(t *testing.T) {
 	w.idle("n1")
 	w.enroll("n2")
 	w.want(model.ExitOK, "status", "--brief")
-	if got := w.out.String(); got != "Stormo: 1 node ready, 0 running, 0 queued · warning: n2 offline\n" {
+	if got := w.out.String(); got != "Stormo: 1 node ready, 0 running, 0 queued · warning: n2 never connected\n" {
 		t.Errorf("%q", got)
 	}
 	w.want(model.ExitOK, "status")
-	contains(t, w.out.String(), "n1: online", "n2: offline", "docker 29.0")
+	contains(t, w.out.String(), "n1: online", "n2: never connected", "docker 29.0")
 	// A node never seen has told no number of processors.
-	contains(t, w.out.String(), "\nn1: online, 8 processors, 0 heavy, 0 light, docker 29.0\n", "\nn2: offline, 0 heavy, 0 light, \n")
+	contains(t, w.out.String(), "\nn1: online, 8 processors, 0 heavy, 0 light, docker 29.0\n", "\nn2: never connected, 0 heavy, 0 light, \n")
 	w.want(model.ExitOK, "status", "--json")
 	contains(t, w.out.String(), `"nodes"`)
 
@@ -635,4 +637,51 @@ func TestAnotherCertificateGetsNoRequest(t *testing.T) {
 	if strings.Contains(w.errs.String(), "api-token") {
 		t.Error("the token is printed")
 	}
+}
+
+// "stormo update" waits for this file, and learns from it whether the new server
+// has let anybody in: it is there before the first request.
+func TestServerTellsItsState(t *testing.T) {
+	l := newLocal(t)
+	l.app.Version = "v0.3.1"
+	stop := l.started("server", "--listen", "127.0.0.1:0")
+	eventually(t, "a server that is ready", func() bool { s, err := live.ReadServer(l.app.Home); return err == nil && s.Ready })
+	s, err := live.ReadServer(l.app.Home)
+	if err != nil || s.Version != "v0.3.1" || s.PID != os.Getpid() {
+		t.Errorf("%+v, %v", s, err)
+	}
+	stop()
+
+	// One that does not get as far as to let anybody in leaves the file of the last.
+	l.app.Version = "v0.3.2"
+	l.want(model.ExitConfig, "server", "--listen", "192.0.2.1:1")
+	if s, err := live.ReadServer(l.app.Home); err != nil || s.Version != "v0.3.1" {
+		t.Errorf("%+v, %v", s, err)
+	}
+
+	// Without a place for the file the server works, and leaves no old one.
+	run := filepath.Join(l.app.Home, "run")
+	if err := errors.Join(os.RemoveAll(run), os.WriteFile(run, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	stop = l.started("server", "--listen", "127.0.0.1:0")
+	access := l.listening(filepath.Join(l.app.Home, "server"))
+	verify, err := tlsid.ClientConfig(access.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: verify}}
+	defer client.CloseIdleConnections()
+	eventually(t, "an answer", func() bool {
+		res, err := client.Get("https://" + access.Host + "/readyz")
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		return res.StatusCode == http.StatusOK
+	})
+	if !strings.Contains(l.errs.String(), "will not know how the server is") {
+		t.Errorf("not said: %s", l.errs.String())
+	}
+	stop()
 }

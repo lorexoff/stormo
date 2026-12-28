@@ -464,6 +464,7 @@ func TestServiceKeepsEveryOption(t *testing.T) {
 		"listen": ":7711", "data": "/srv/stormo", "url": "build.example.com:7711", "tls-cert": "/srv/c.pem", "tls-key": "/srv/k.pem",
 		"keep-snapshots": "7d", "keep-files": "36h", "keep-history": "90d",
 		"join": "-", "max-jobs": "2", "path-extra": "/opt/bin", "min-free-disk": "20", "max-load": "0.7", "min-free-memory": "25", "only": "ana,bob", "power": "require",
+		"keep-folders": "45d",
 	}
 	server, _ := l.app.serverFlags("server")
 	agent, _ := l.app.agentFlags("agent")

@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/lorexoff/stormo/internal/archive"
+
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 // Roles are the programs that can be a service.
@@ -120,6 +122,16 @@ func (m Manager) Restart(ctx context.Context, role, log string) error {
 	return m.start(ctx, role, log, since, "\"stormo service status\" tells its state")
 }
 
+// Stop ends what runs of the service, and waits for it to be over. The service
+// stays installed: Restart starts it again.
+func (m Manager) Stop(ctx context.Context, role string) error {
+	if m.OS == "darwin" {
+		return m.bootout(ctx, role)
+	}
+	_, err := run(ctx, "systemctl", "--user", "stop", m.Name(role))
+	return err
+}
+
 // start stops what runs of the service, waiting for it to be over, starts it and
 // checks that it is still up after Settle. If not, advice says what to do.
 func (m Manager) start(ctx context.Context, role, log string, since int64, advice string) error {
@@ -139,7 +151,7 @@ func (m Manager) start(ctx context.Context, role, log string, since int64, advic
 	}
 	if !m.Running(ctx, role) {
 		return fmt.Errorf("%s does not stay up. It stays installed and is tried again every %d s; "+
-			"%s. Its log is %s%s", m.Name(role), waitSeconds, advice, log, lastLines(log, since))
+			"%s. Its log is %s%s", m.Name(role), waitSeconds, advice, log, LastLines(log, since))
 	}
 	return nil
 }
@@ -180,21 +192,25 @@ func (m Manager) Installed(role string) bool {
 }
 
 // Running says whether the program of the service is up now.
-func (m Manager) Running(ctx context.Context, role string) bool {
+func (m Manager) Running(ctx context.Context, role string) bool { return m.Check(ctx, role) == nil }
+
+// Check is nil if Running, else what launchctl or systemctl says: that the service
+// does not run, or why it cannot tell.
+func (m Manager) Check(ctx context.Context, role string) error {
 	if m.OS != "darwin" {
 		_, err := run(ctx, "systemctl", "--user", "is-active", m.Name(role))
-		return err == nil
+		return err
 	}
 	out, err := run(ctx, "launchctl", "print", m.target(role))
 	if err != nil {
-		return false
+		return err
 	}
 	for line := range strings.Lines(out) {
 		if strings.TrimSpace(line) == "state = running" {
-			return true
+			return nil
 		}
 	}
-	return false
+	return fmt.Errorf("launchctl says that %s is loaded and does not run", m.Name(role))
 }
 
 // run runs a service tool, found in PATH.
@@ -203,6 +219,8 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: fixed tools, our own names
 	cmd.WaitDelay = time.Second
+	// Ctrl-C goes to the whole group of the terminal: a restart must not end halfway.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		said := strings.TrimSpace(string(out))
@@ -221,7 +239,7 @@ func prepareLog(path string) (int64, error) {
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a folder
 		return 0, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // G304: in the Stormo home
+	f, err := nowait.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND) // a job can replace it
 	if err != nil {
 		return 0, err
 	}
@@ -236,9 +254,9 @@ func prepareLog(path string) (int64, error) {
 	return info.Size(), nil
 }
 
-// lastLines is the end of what was written to the log after since.
-func lastLines(path string, since int64) string {
-	f, err := os.Open(path) //nolint:gosec // G304: in the Stormo home
+// LastLines is the end of what was written to the log after since.
+func LastLines(path string, since int64) string {
+	f, err := nowait.Open(path)
 	if err != nil {
 		return ""
 	}

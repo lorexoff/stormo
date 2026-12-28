@@ -86,6 +86,9 @@ func Choose(job model.Job, nodes []model.Node, ready func(nodeID string) bool, n
 	if len(nodes) == 0 {
 		return Decision{Verdict: Reject, Reason: "no nodes registered"}
 	}
+	if why := unanswerable(needs.Tools, nodes); why != "" {
+		return Decision{Verdict: Reject, Reason: why}
+	}
 	nodes = slices.SortedFunc(slices.Values(nodes), func(a, b model.Node) int { return cmp.Compare(a.ID, b.ID) })
 
 	var usable []model.Node
@@ -165,8 +168,19 @@ func incompatible(job model.Job, info model.NodeInfo) string {
 	for _, tool := range slices.Sorted(maps.Keys(needs.Tools)) {
 		want := needs.Tools[tool]
 		have, ok := info.Tools[tool]
-		if !ok {
+		if !ok && slices.Contains(config.Tools, tool) {
 			return tool + " missing"
+		}
+		if !ok {
+			// One not asked about yet is undetected.
+			there, told := info.Commands[tool]
+			if info.Commands == nil {
+				return "cannot tell whether it has " + tool + ": update its agent to 0.3"
+			}
+			if told && !there {
+				return tool + " is not in the PATH of its agent"
+			}
+			continue
 		}
 		if !satisfies(want, have) && (have != model.Unknown || !readable(want)) {
 			return fmt.Sprintf("%s %s found, %s required", tool, have, want)
@@ -189,11 +203,56 @@ func incompatible(job model.Job, info model.NodeInfo) string {
 	return ""
 }
 
+// unanswerable returns why no node can say whether it has what needs.tools asks for, or
+// "". A name that a node reports is a tool there, also if this version does not know it.
+func unanswerable(tools map[string]string, nodes []model.Node) string {
+	commands := 0
+	for _, name := range slices.Sorted(maps.Keys(tools)) {
+		if slices.Contains(config.Tools, name) ||
+			slices.ContainsFunc(nodes, func(n model.Node) bool { _, ok := n.Info.Tools[name]; return ok }) {
+			continue
+		}
+		if !config.ValidCommand(name) {
+			return fmt.Sprintf("needs.tools: %.64q is not the name of a command: write it without its folder and options, such as psql", name)
+		}
+		if !satisfies(tools[name], "") {
+			return fmt.Sprintf("Stormo knows no version of %s: write \"*\"", name)
+		}
+		commands++
+	}
+	if commands > config.MaxCommands {
+		return fmt.Sprintf("needs.tools asks for %d commands, and %d is the most", commands, config.MaxCommands)
+	}
+	return ""
+}
+
+// Unanswered returns the commands that the job needs and the node has not said whether
+// it has. There are none for a node that does not work for whoever sent the job, or
+// whose agent cannot look: nobody learns what is on a computer that is not for them.
+func Unanswered(job model.Job, nodeID string, info model.NodeInfo) []string {
+	if info.Commands == nil || info.Limits.Refuses(job.Submitter) != "" || job.ForcedNode != "" && job.ForcedNode != nodeID {
+		return nil
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(job.Spec.Needs.Tools)) {
+		_, tool := info.Tools[name]
+		_, told := info.Commands[name]
+		if !tool && !told && !slices.Contains(config.Tools, name) && config.ValidCommand(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // undetected returns which requirement of a compatible node is not settled yet,
 // or "".
 func undetected(needs config.Needs, info model.NodeInfo) string {
 	for _, tool := range slices.Sorted(maps.Keys(needs.Tools)) {
-		if !satisfies(needs.Tools[tool], info.Tools[tool]) && info.Tools[tool] == model.Unknown {
+		have, ok := info.Tools[tool]
+		if !ok && !info.Commands[tool] {
+			return tool + " not looked for yet"
+		}
+		if !satisfies(needs.Tools[tool], have) && have == model.Unknown {
 			return tool + " version not detected yet"
 		}
 	}
@@ -215,7 +274,7 @@ func unusable(job model.Job, n model.Node, now time.Time, l Limits) string {
 	case neverSeen(n):
 		return "has never connected"
 	case !n.Online:
-		return "offline"
+		return "offline for " + model.Age(now.Sub(n.LastSeen))
 	case n.Drained:
 		return "draining"
 	case !n.Info.OnAC && n.Info.Limits.Power == model.PowerRequire:

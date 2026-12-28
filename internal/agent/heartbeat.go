@@ -17,6 +17,7 @@ import (
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/archive"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/services"
 	"github.com/lorexoff/stormo/internal/workspace"
 )
@@ -76,7 +77,7 @@ func (a *agent) heartbeats(ctx context.Context) {
 		case s != 0:
 			refusedAt = time.Time{}
 		}
-		if !sleep(ctx, pause) {
+		if !a.untilFound(ctx, pause, err == nil) {
 			return
 		}
 	}
@@ -111,6 +112,7 @@ func (a *agent) beat(ctx context.Context) (listed bool, err error) {
 	req := api.HeartbeatRequest{Held: []string{}}
 	a.mu.Lock()
 	req.Info, req.Projects = a.info, a.projects // replaced as a whole, never changed
+	req.Info.Commands = a.commands
 	for lease, at := range a.attempts {
 		if !at.lost {
 			req.Held = append(req.Held, lease)
@@ -129,8 +131,11 @@ func (a *agent) beat(ctx context.Context) (listed bool, err error) {
 	}
 	a.mu.Lock()
 	a.echo = res.Only // compared with the list of that moment, not with the one sent
+	a.state.Heartbeat = time.Now()
 	a.mu.Unlock()
+	a.tell()
 	a.wakePolls()
+	a.lookFor(res.Look)
 	for _, lease := range res.Stop {
 		a.lose(lease)
 	}
@@ -270,7 +275,7 @@ func saveInfo(spool string, info model.NodeInfo) error {
 }
 
 func loadInfo(spool string) (info model.NodeInfo, ok bool) {
-	b, err := os.ReadFile(infoFile(spool))
+	b, err := nowait.ReadFile(infoFile(spool))
 	if err != nil || json.Unmarshal(b, &info) != nil {
 		return model.NodeInfo{}, false // the first detection replaces it
 	}

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,18 @@ func TestRunsAndLogAreReadBack(t *testing.T) {
 		}
 		if got := m.Log("agent"); got != s.Log {
 			t.Errorf("%s: log %q, want %q", goos, got, s.Log)
+		}
+		if got, ok := m.Args("agent"); !ok || !slices.Equal(got, s.Args) {
+			t.Errorf("%s: arguments %q, want %q", goos, got, s.Args)
+		}
+		if goos == "linux" { // changed by hand, it still says the program
+			b = []byte(strings.Replace(string(b), ` ";"`, " ;", 1))
+			if err := os.WriteFile(m.Path("agent"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := m.Args("agent"); ok || m.Runs("agent") != s.Program {
+				t.Errorf("arguments %q, program %q", got, m.Runs("agent"))
+			}
 		}
 	}
 }

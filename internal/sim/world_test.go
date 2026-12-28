@@ -752,7 +752,9 @@ func (w *world) deliver(l *lease, f fate) {
 			want, again = model.JobSucceeded, true
 		case model.CauseCommand, model.CauseArtifacts, model.CauseConfig:
 			want, again = model.JobFailed, true
-		case model.CauseSetup, model.CauseTimeout:
+		case model.CauseTimeout:
+			again = false // never by itself
+		case model.CauseSetup:
 			again = again && !slices.Contains(j.causes, cause) // once per cause
 		}
 		if !again {
@@ -1254,7 +1256,7 @@ func (w *world) justify(j *job, was model.Job) {
 			ok = true
 			w.count("closed: ten unconfirmed")
 		case cause == model.CauseTimeout:
-			ok = delivered && (!j.retries() || repeated > 1)
+			ok = delivered && repeated == 1 // never repeated by itself
 		case cause == model.CauseNodeLost || cause == model.CauseDeadline:
 			ok = !j.retries()
 		default:

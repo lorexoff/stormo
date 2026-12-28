@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,8 @@ type script struct {
 	looks     map[string]int
 	hook      func(r *http.Request) // before each answer
 	hangUp    bool                  // after each answer
+	logs      map[string]string     // by job, else "the log"
+	last      map[string]model.Job  // the last run by name, else none
 }
 
 // scripted gives the n-th submission the job 60+n.
@@ -67,6 +70,8 @@ func (s *script) serve(rw http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/snapshots":
 		answer(api.SnapshotResponse{ID: code1})
+	case r.URL.Path == "/v1/last-run" && s.last[r.URL.Query().Get("name")].ID != "":
+		answer(s.last[r.URL.Query().Get("name")])
 	case r.URL.Path == "/v1/jobs":
 		var req api.SubmitRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -88,7 +93,7 @@ func (s *script) serve(rw http.ResponseWriter, r *http.Request) {
 	case rest == "artifacts":
 		answer([]string{})
 	case rest == "log":
-		_, _ = rw.Write([]byte("the log\n"))
+		_, _ = rw.Write([]byte(cmp.Or(s.logs[id], "the log\n")))
 	case len(s.jobs[id]) == 0:
 		no(http.StatusNotFound, api.Error{Error: fmt.Sprintf("job %q: not found", id), ExitCode: model.ExitConfig})
 	default:
@@ -272,7 +277,7 @@ func TestSeveralOneCopy(t *testing.T) {
 	})
 	w.want(model.ExitOK, "run", "lint", "build", "--json")
 	l := one[api.JobList](t, w.out.String())
-	if len(l.Jobs) != 2 || l.Jobs[0].Job.Name != "lint" || l.Jobs[1].Job.Name != "build" || l.ExitCode != 0 || *l.Next != (api.Next{Kind: api.NextNone}) {
+	if len(l.Jobs) != 2 || l.Jobs[0].Job.Name != "lint" || l.Jobs[1].Job.Name != "build" || l.ExitCode != 0 || *l.Next != (api.Next{Kind: api.NextNone, Text: "none"}) {
 		t.Fatalf("%+v", l)
 	}
 	if a, b := l.Jobs[0].Job.SnapshotID, l.Jobs[1].Job.SnapshotID; a != b || len(a) != 64 {
@@ -543,7 +548,8 @@ func TestSeveralMistakes(t *testing.T) {
 		{"wait 61 local-1", []string{"local-1", "stormo wait local-1"}},
 		{"attach 61 62", []string{"stormo attach 61"}},
 		{"results 61 62", []string{"stormo results 61"}},
-		{"results 61 62 --check", []string{"stormo results 61"}},
+		{"results 61 62 61 --check", []string{"61", "twice", "stormo results 61 62 --check"}},
+		{"results 61 local-1 --check", []string{"local-1", "stormo results local-1 --check"}},
 	} {
 		e := s.refused(model.ExitConfig, strings.Fields(c.args)...)
 		contains(t, e.Error+" "+e.Next.Command, c.says...)
@@ -659,22 +665,23 @@ func TestSeveralNextStep(t *testing.T) {
 	for _, c := range []struct {
 		one, two      api.JobView
 		kind, command string
+		text          string
 	}{
-		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobSucceeded), "fix", "stormo run web1"},
-		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobInfraFailed), "fix", "stormo run web1 web2"},
-		{ended("61", "web1", model.JobCancelled), ended("62", "web2", model.JobInfraFailed), "retry", "stormo run web1 web2"},
-		{ended("61", "web1", model.JobCancelled), ended("62", "web2", model.JobSucceeded), "ask", "stormo run web1"},
-		{ended("61", "web1", model.JobNoNode), ended("62", "web2", model.JobSucceeded), "ask", "stormo run web1"},
-		{ended("61", "web1", model.JobFailed, setup), ended("62", "web2", model.JobSucceeded, partial), "ask", "stormo run web1 web2"},
-		{ended("61", "web1", model.JobFailed, node("pc-1")), ended("62", "web2", model.JobFailed, node("pc-1")), "fix", "stormo run web1 web2 --node pc-1"},
-		{ended("61", "web1", model.JobFailed, node("pc-1")), ended("62", "web2", model.JobFailed), "fix", "stormo run web1 web2"},
-		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobFailed, node("pc-1")), "fix", "stormo run web1 web2"},
-		{ended("61", "web1", model.JobFailed), ended("62", "web1", model.JobFailed), "fix", "stormo run web1"},
-		{ended("61", "web1", model.JobSucceeded), ended("62", "web2", model.JobSucceeded), "none", ""},
+		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobSucceeded), "fix", "stormo run web1", "fix the code"},
+		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobInfraFailed), "fix", "stormo run web1 web2", "fix the code"},
+		{ended("61", "web1", model.JobCancelled), ended("62", "web2", model.JobInfraFailed), "retry", "stormo run web1 web2", "try again"},
+		{ended("61", "web1", model.JobCancelled), ended("62", "web2", model.JobSucceeded), "ask", "stormo run web1", "ask the person"},
+		{ended("61", "web1", model.JobNoNode), ended("62", "web2", model.JobSucceeded), "ask", "stormo run web1", "ask the person"},
+		{ended("61", "web1", model.JobFailed, setup), ended("62", "web2", model.JobSucceeded, partial), "ask", "stormo run web1 web2", "ask the person to add the secret"},
+		{ended("61", "web1", model.JobFailed, node("pc-1")), ended("62", "web2", model.JobFailed, node("pc-1")), "fix", "stormo run web1 web2 --node pc-1", "fix the code"},
+		{ended("61", "web1", model.JobFailed, node("pc-1")), ended("62", "web2", model.JobFailed), "fix", "stormo run web1 web2", "fix the code"},
+		{ended("61", "web1", model.JobFailed), ended("62", "web2", model.JobFailed, node("pc-1")), "fix", "stormo run web1 web2", "fix the code"},
+		{ended("61", "web1", model.JobFailed), ended("62", "web1", model.JobFailed), "fix", "stormo run web1", "fix the code"},
+		{ended("61", "web1", model.JobSucceeded), ended("62", "web2", model.JobSucceeded), "none", "", "none"},
 	} {
 		s.tell(c.one, c.two)
 		code := s.run("wait", "61", "62", "--json")
-		if l := one[api.JobList](t, s.out.String()); *l.Next != (api.Next{Kind: c.kind, Command: c.command}) || (code == 0) != (c.kind == "none") {
+		if l := one[api.JobList](t, s.out.String()); *l.Next != (api.Next{Kind: c.kind, Command: c.command, Text: c.text}) || (code == 0) != (c.kind == "none") {
 			t.Errorf("%s and %s: exit %d, %+v", c.one.Job.State, c.two.Job.State, code, l.Next)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +24,10 @@ import (
 
 	"github.com/lorexoff/stormo/internal/agent"
 	"github.com/lorexoff/stormo/internal/archive"
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
+	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/server"
 	"github.com/lorexoff/stormo/internal/tlsid"
 )
@@ -54,7 +58,7 @@ func (a *App) ownSecrets() []string {
 		a.configPath(), agentConfig, filepath.Join(filepath.Dir(agentConfig), joiningName),
 		filepath.Join(data, apiTokenName), filepath.Join(data, accessName), filepath.Join(data, tlsid.KeyName),
 	} {
-		b, _ := os.ReadFile(path) //nolint:gosec // G304: files of Stormo
+		b, _ := nowait.ReadFile(path) // the files of Stormo, which a job can replace
 		all = append(all, secretWord.FindAllString(string(b), -1)...)
 	}
 	return all
@@ -75,7 +79,7 @@ func checkListen(listen, url string) error {
 		return fmt.Errorf("--listen %s accepts connections on every address: add --url host:port, the address that clients and nodes use", listen)
 	}
 	if url != "" {
-		if err := tlsid.CheckHost(url); err != nil {
+		if _, err := tlsid.ParseHosts(url); err != nil {
 			return fmt.Errorf("--url %q: %w", url, err)
 		}
 	}
@@ -91,6 +95,23 @@ func address(url, listen string, addr net.Addr) string {
 	host, _, _ := net.SplitHostPort(listen) // checked before
 	_, port, _ := net.SplitHostPort(addr.String())
 	return net.JoinHostPort(host, port)
+}
+
+// told is what the answers of the coordinator give as its addresses: those of
+// --url, then those of --listen, or all of this machine if it listens on every one.
+// Core.Tell leaves out those of no use to others.
+func told(ctx context.Context, urls []string, listen string, addr net.Addr) []string {
+	host, _, _ := net.SplitHostPort(listen) // checked before
+	_, port, _ := net.SplitHostPort(addr.String())
+	hosts := []string{host}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		hosts = platform.LocalHosts(ctx)
+	}
+	all := slices.Clone(urls)
+	for _, h := range hosts {
+		all = append(all, net.JoinHostPort(h, port))
+	}
+	return all
 }
 
 // noticeLoopback says that an access string with such an address is of no use
@@ -247,8 +268,14 @@ func (a *App) server(ctx context.Context, name string, args []string) int {
 	if err != nil {
 		return a.fail(model.ExitConfig, err)
 	}
-	access := tlsid.Access{Host: address(f.url, f.listen, l.Addr()), Fingerprint: fingerprint, Secret: token}
-	core.Announce(access.Host, access.Fingerprint)
+	urls, _ := tlsid.ParseHosts(f.url) // checked before; none without --url
+	var first string
+	var also []string
+	if len(urls) > 0 {
+		first, also = urls[0], urls[1:]
+	}
+	access := tlsid.Access{Host: address(first, f.listen, l.Addr()), Also: strings.Join(also, ","), Fingerprint: fingerprint, Secret: token}
+	core.Announce(access.Host, access.Fingerprint, also...)
 	accessFile := filepath.Join(f.data, accessName)
 	if err := writeAccess(accessFile, access); err != nil {
 		_ = l.Close()
@@ -270,10 +297,37 @@ func (a *App) server(ctx context.Context, name string, args []string) int {
 	}
 	a.notice("listening on https://%s", l.Addr())
 
+	// Before anybody, the scheduler too, can write in the database.
+	state := live.Server{Process: live.Self(a.release())}
+	if err := live.WriteServer(a.Home, state); err != nil {
+		a.notice("cannot write a file for \"stormo update\", which will not know how the server is: %v", err)
+	}
+
 	scheduling, stopScheduling := context.WithCancel(ctx)
 	defer stopScheduling()
 	scheduled := make(chan error, 1)
 	go func() { scheduled <- core.Run(scheduling) }()
+
+	// Addresses change while the server runs: they are read again, not for each request.
+	core.Tell(told(ctx, urls, f.listen, l.Addr()))
+	go func() {
+		for sleep(scheduling, time.Minute) {
+			core.Tell(told(scheduling, urls, f.listen, l.Addr()))
+		}
+	}()
+
+	var telling sync.WaitGroup
+	defer telling.Wait()
+	telling.Go(func() {
+		for !core.Ready(scheduling) {
+			if !sleep(scheduling, 100*time.Millisecond) {
+				return
+			}
+		}
+		state.Ready = true
+		for live.WriteServer(a.Home, state) != nil && sleep(scheduling, time.Minute) {
+		} // the disk can have room later
+	})
 
 	code := model.ExitOK
 	refused := &handshakeLog{log: logger, every: time.Minute}
@@ -417,15 +471,29 @@ func (a *App) oldSecrets() error {
 		"a job gets only what it names in \"secrets\"", old, filepath.Join(a.secretsDir(), "<project>.env"))
 }
 
+// keepFolders is how long the folders of a project stay with no job using them.
+const keepFolders = 30 * 24 * time.Hour
+
 type agentFlags struct {
 	join, pathExtra string
 	only            []string // with join
 	maxJobs         int
 	limits          model.NodeLimits
+	keepFolders     time.Duration
 }
 
 func (a *App) agentFlags(name string) (*flag.FlagSet, *agentFlags) {
-	fl, f := flags(name), &agentFlags{}
+	fl, f := flags(name), &agentFlags{keepFolders: keepFolders}
+	fl.Var(&heardFlag{set: func(s string) (err error) {
+		if s == "0" {
+			f.keepFolders = 0
+			return nil
+		}
+		if f.keepFolders, err = parseDuration(s); err != nil {
+			return fmt.Errorf("%w, nor 0 to keep them for ever", err)
+		}
+		return nil
+	}}, "keep-folders", "")
 	fl.StringVar(&f.join, "join", "", "")
 	fl.IntVar(&f.maxJobs, "max-jobs", 0, "")
 	fl.StringVar(&f.pathExtra, "path-extra", "", "")
@@ -507,9 +575,12 @@ func (a *App) agent(ctx context.Context, name string, args []string) int {
 	defer stopAsking()
 	asking.Go(func() { a.warnOnceKnown(known) })
 	f.limits.Only = cfg.Only
+	book := a.nodeAddresses(cfg)
 	err = agent.Run(ctx, agent.Config{
+		Home:   a.Home,
+		Others: book.list, Told: book.learn,
 		Only: func() ([]string, error) { cfg, err := a.nodeConfig(); return cfg.Only, err },
-		URL:  cfg.Coordinator, Fingerprint: cfg.Fingerprint, Token: cfg.Token, MaxJobs: f.maxJobs, Limits: f.limits, SecretsDir: a.secretsDir(), Hide: a.ownSecrets,
+		URL:  cfg.Coordinator, Fingerprint: cfg.Fingerprint, Token: cfg.Token, MaxJobs: f.maxJobs, Limits: f.limits, SecretsDir: a.secretsDir(), Hide: a.ownSecrets, KeepFolders: f.keepFolders,
 		WorkRoot: filepath.Join(base, "work"), SpoolDir: filepath.Join(base, "spool"),
 		Detect: a.detect, Version: a.release(), Log: slog.New(slog.NewTextHandler(a.Stderr, nil)),
 	})

@@ -16,10 +16,12 @@ you publish them.
 | `the certificate is not the one of the known coordinator` | Another coordinator answers, or this one has a new data directory | If you know why, use a new access string. If not, find out who answers |
 | `no user configuration`, `this access was revoked`, `this access has expired` | This computer has no valid access | Ask who runs the coordinator for a string, made with `stormo token create ben --role user`, then `stormo connect --replace -` |
 | `different protocol` | Another version of Stormo | [The same version everywhere](operations.md#updating) |
+| `another machine answers there` | That address belongs now to another computer in this network. Nothing was sent to it | Nothing, if another address works. Else see below |
 | `this code is wrong, expired or already used` | The string for a node works once and for 15 minutes | `stormo node enroll n2 --replace`, and use the new one |
 
-The address of the coordinator is written in the access string. If it changed, [write the new
-one](operations.md#another-address) in the configuration of each client and node.
+The address of the coordinator is written in the access string. When a client or node knows several, the error names
+each with its reason, as in `192.0.2.10:7711: i/o timeout; build.local:7711: no such host`. If the address changed and
+none works, [write the new one](operations.md#another-address) in the configuration.
 
 On macOS a program that starts as a service may need a permission to reach the local network, which one started in
 Terminal does not ([Apple's
@@ -33,8 +35,16 @@ tried this case yet.
 on 10 CPUs (limit 15.0; to lift it start the node with --max-load 1000)`. `stormo status` shows the reason of this moment
 for every job that waits.
 
+`psql not looked for yet` passes in some seconds: the nodes are being asked for that command.
+
 A heavy job waits for a computer that is not busy. To change a limit, stop the agent of that node and start it with the
 option that the message names: [all of them](operations.md#limits-of-a-node). How long a job waits is in [architecture](architecture.md#which-node).
+
+## A node is offline
+
+`stormo status` says since when. Look on that computer: is it on, and is the agent running (`stormo service status`)? A
+laptop may sleep or hibernate. On macOS and Linux, `stormo doctor` there says what puts it to sleep; for Windows see
+[laptops as nodes](windows.md#laptops-as-nodes).
 
 ## No node can run the job (exit code 3)
 
@@ -43,6 +53,9 @@ The message says what each node lacks:
 | It says | What to do |
 |---|---|
 | `go missing` | Install it there. If it is there, the agent does not see it: its `PATH` can be another than yours, [above all as a service](operations.md#services). Tools are looked for at the start and once an hour |
+| `psql is not in the PATH of its agent` | As above, for a [command](configuration.md#what-a-node-must-offer). A new one counts within 15 seconds |
+| `cannot tell whether it has psql: update its agent to 0.3` | Update the node |
+| `psql missing`, and `psql` is there | The coordinator is older than 0.3: update it |
 | `go 1.23.4 found, 1.22 required` | Without `>=`, only versions that begin with 1.22 do. For later ones too, write `">=1.22"` |
 | `secret NPM_TOKEN missing` | [Add it](configuration.md#secrets) on the node, mode 600 |
 | `docker missing, required for services` | Install Docker with Compose there |
@@ -72,6 +85,11 @@ is always free, so it gets the next job too.
 
 ## The job works here and fails on the node
 
+Start from `next:`, and from `hint` if there is one. `end of the log` shows the last lines, and `details` has the whole
+log. After a timeout, a job is not run again by itself: find what hangs, raise `timeout` in `stormo.yaml`, or split the
+job. The reason says how long it had printed nothing.
+
+- A command of git fails: the copy has [one commit and no history](copy.md#git-in-a-job).
 - A file is missing: git ignores it, or [the copy leaves it out](copy.md).
 - A variable is missing: a job gets [few of them](configuration.md#a-job). Declare the others in `env`.
 - An old folder is in the way: `stormo run test --fresh` starts from an empty one.

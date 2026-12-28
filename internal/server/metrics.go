@@ -19,13 +19,18 @@ import (
 	"github.com/lorexoff/stormo/internal/store"
 )
 
-// readyz says to anybody whether the coordinator does its work, and no more: the
-// database answers and the assignment loop goes round.
+// Ready says whether the coordinator does its work: the database answers and the
+// assignment loop goes round.
+func (c *Core) Ready(ctx context.Context) bool {
+	c.mu.Lock()
+	ready := !c.closed && !c.passed.IsZero() && time.Since(c.passed) <= c.readyWithin
+	c.mu.Unlock()
+	return ready && c.store.Ping(ctx) == nil
+}
+
+// readyz says to anybody whether the coordinator is Ready, and no more.
 func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	ready := !h.closed && !h.passed.IsZero() && time.Since(h.passed) <= h.readyWithin
-	h.mu.Unlock()
-	if !ready || h.store.Ping(r.Context()) != nil {
+	if !h.Ready(r.Context()) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "not ready\n")
 		return

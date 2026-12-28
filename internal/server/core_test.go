@@ -545,7 +545,7 @@ func TestJobWithoutNodesIsGivenUp(t *testing.T) {
 		e.clk.add(5 * time.Second)
 		e.must(e.c.Tick(t.Context()))
 	}
-	if j := e.job(id).Job; j.State != model.JobNoNode || j.Outcome.Reason != "n1: offline" {
+	if j := e.job(id).Job; j.State != model.JobNoNode || j.Outcome.Reason != "n1: offline for 2 min" {
 		t.Fatalf("got %+v", j)
 	}
 }

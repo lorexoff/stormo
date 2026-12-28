@@ -8,7 +8,7 @@ next: none
 stormo: job 61: lint queued
 == succeeded: stormo run lint --node pc-1 --json: exit 0
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"none"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"none","text":"none"}}
 -- stderr
 stormo: job 61: lint queued
 stormo: details: HOME/runs/61
@@ -21,7 +21,7 @@ next: none
 -- stderr
 == succeeded: stormo wait 61 --json: exit 0
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"none"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"none","text":"none"}}
 -- stderr
 stormo: details: HOME/runs/61
 == succeeded: stormo wait 61 --max-output 0: exit 0
@@ -59,7 +59,7 @@ next: fix the code, then: stormo run lint
 stormo: job 61: lint queued
 == failed: stormo run lint --node pc-1 --json: exit 1
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"command","exit_code":1,"stage":"verify","tests":{"executed":20,"failed":1,"skipped":0,"failures":[{"test":"adds","file":"lint.test.ts","message":"expected 2, got 3"}]}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"comparison":{"available":false,"new":0,"known":0,"reason":"the coordinator runs an older stormo"},"next":{"kind":"fix","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"command","exit_code":1,"stage":"verify","tests":{"executed":20,"failed":1,"skipped":0,"failures":[{"test":"adds","file":"lint.test.ts","message":"expected 2, got 3"}]}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"comparison":{"available":false,"new":0,"known":0,"reason":"the coordinator runs an older stormo"},"next":{"kind":"fix","command":"stormo run lint","text":"fix the code"}}
 -- stderr
 stormo: job 61: lint queued
 stormo: details: HOME/runs/61
@@ -75,7 +75,7 @@ next: fix the code, then: stormo run lint
 -- stderr
 == failed: stormo wait 61 --json: exit 1
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"command","exit_code":1,"stage":"verify","tests":{"executed":20,"failed":1,"skipped":0,"failures":[{"test":"adds","file":"lint.test.ts","message":"expected 2, got 3"}]}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"comparison":{"available":false,"new":0,"known":0,"reason":"the coordinator runs an older stormo"},"next":{"kind":"fix","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"command","exit_code":1,"stage":"verify","tests":{"executed":20,"failed":1,"skipped":0,"failures":[{"test":"adds","file":"lint.test.ts","message":"expected 2, got 3"}]}},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"comparison":{"available":false,"new":0,"known":0,"reason":"the coordinator runs an older stormo"},"next":{"kind":"fix","command":"stormo run lint","text":"fix the code"}}
 -- stderr
 stormo: details: HOME/runs/61
 == failed: stormo wait 61 --max-output 0: exit 1
@@ -121,7 +121,7 @@ next: try again: stormo run lint
 stormo: job 61: lint queued
 == infra_failed: stormo run lint --node pc-1 --json: exit 2
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"infra_failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"node_lost","exit_code":2,"reason":"pc-1 went silent"},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"retry","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"infra_failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"node_lost","exit_code":2,"reason":"pc-1 went silent"},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"retry","command":"stormo run lint","text":"try again"}}
 -- stderr
 stormo: job 61: lint queued
 stormo: details: HOME/runs/61
@@ -136,7 +136,7 @@ next: try again: stormo run lint
 -- stderr
 == infra_failed: stormo wait 61 --json: exit 2
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"infra_failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"node_lost","exit_code":2,"reason":"pc-1 went silent"},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"retry","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"infra_failed","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"cause":"node_lost","exit_code":2,"reason":"pc-1 went silent"},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"retry","command":"stormo run lint","text":"try again"}}
 -- stderr
 stormo: details: HOME/runs/61
 == infra_failed: stormo wait 61 --max-output 0: exit 2
@@ -177,7 +177,7 @@ next: ask the person, then: stormo run lint
 stormo: job 61: lint queued
 == cancelled: stormo run lint --node pc-1 --json: exit 1
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"cancelled","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":1},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"cancelled","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":1},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint","text":"ask the person"}}
 -- stderr
 stormo: job 61: lint queued
 stormo: details: HOME/runs/61
@@ -190,7 +190,7 @@ next: ask the person, then: stormo run lint
 -- stderr
 == cancelled: stormo wait 61 --json: exit 1
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"cancelled","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":1},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"cancelled","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":1},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint","text":"ask the person"}}
 -- stderr
 stormo: details: HOME/runs/61
 == cancelled: stormo wait 61 --max-output 0: exit 1
@@ -225,7 +225,7 @@ next: ask the person, then: stormo run lint
 stormo: job 61: lint queued
 == no_node: stormo run lint --node pc-1 --json: exit 3
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"no_node","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":3},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"no_node","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":3},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint","text":"ask the person"}}
 -- stderr
 stormo: job 61: lint queued
 stormo: details: HOME/runs/61
@@ -238,7 +238,7 @@ next: ask the person, then: stormo run lint
 -- stderr
 == no_node: stormo wait 61 --json: exit 3
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"no_node","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":3},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"no_node","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":false,"exit_code":3},"node_id":"","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":null,"next":{"kind":"ask","command":"stormo run lint","text":"ask the person"}}
 -- stderr
 stormo: details: HOME/runs/61
 == no_node: stormo wait 61 --max-output 0: exit 3
@@ -272,7 +272,7 @@ next: run the whole job: stormo run lint
 -- stderr
 == partial: stormo results 61 --json: exit 0
 -- stdout
-{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0},"partial":true},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"run","command":"stormo run lint"}}
+{"job":{"id":"61","project":"example","name":"lint","snapshot_id":"3f2a91c04b7e0000000000000000000000000000000000000000000000000000","key":"","submitter":"","source":"","state":"succeeded","spec":{"needs":{}},"setup":"","fresh":false,"forced_node":"","wait":"","wait_reason":"","wait_since":"0001-01-01T00:00:00Z","outcome":{"success":true,"exit_code":0,"tests":{"executed":20,"failed":0,"skipped":0},"partial":true},"node_id":"pc-1","failed":null,"created":"2026-01-31T12:00:00Z","finished":"2026-01-31T12:01:30Z"},"attempts":[{"lease":"","job_id":"61","node_id":"pc-1","number":1,"state":"done","cause":"","assigned":"0001-01-01T00:00:00Z","started":"2026-01-31T12:00:00Z","expires":"0001-01-01T00:00:00Z","deadline":"0001-01-01T00:00:00Z","ended":"2026-01-31T12:01:28Z"}],"next":{"kind":"run","command":"stormo run lint","text":"run the whole job"}}
 -- stderr
 stormo: details: HOME/runs/61
 == queued: stormo run lint --detach: exit 5

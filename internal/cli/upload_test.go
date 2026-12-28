@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/model"
@@ -87,6 +88,7 @@ func TestUploadGoesOnAfterACut(t *testing.T) {
 // The line comes back a moment after the cut, not at once.
 func TestUploadWaitsForTheLineAfterACut(t *testing.T) {
 	w := newWorld(t)
+	w.app.submitFor = time.Minute // how long it insists is not what is tested, and machines can be slow
 	w.agent("n1")
 	w.noisy(8)
 	lists, streams := 0, 0

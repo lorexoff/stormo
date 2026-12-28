@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,6 +317,38 @@ func TestTimeoutCause(t *testing.T) {
 	r := Run(context.Background(), ws, req)
 	if r.Cause != model.CauseTimeout || r.Cause.Infra() || r.ExitCode != model.ExitInfra {
 		t.Fatalf("got %+v", r)
+	}
+}
+
+// A command ended by a signal says which, as a shell would.
+func TestSignalIsNamed(t *testing.T) {
+	ws, req, _ := request(t, files{"a": "x"}, config.Job{Run: "kill -SEGV $$"})
+	r := Run(context.Background(), ws, req)
+	if r.Cause != model.CauseCommand || r.ExitCode != model.ExitJobFailed || r.Reason != "run exited with code 139 (segmentation fault)" {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// The exit code a signal stands for must not hide that there was one.
+func TestSignalInAJUnitSuiteMakesItIncomplete(t *testing.T) {
+	ws, req, _ := request(t, files{"a": "x"}, config.Job{Suite: &config.Suite{Type: config.SuiteJUnit, Run: "kill -SEGV $$", Reports: []string{"r.xml"}}})
+	r := Run(context.Background(), ws, req)
+	if r.Verdict == nil || !r.Verdict.Incomplete || !slices.Contains(r.Verdict.Problems, "suite.run was ended by a signal: see the log") {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// A timeout says whether the command hung: what it prints when told to end does
+// not count.
+func TestTimeoutSaysSinceLastOutput(t *testing.T) {
+	for run, want := range map[string]string{
+		"sleep 1; echo x; sleep 30":              "timeout in run after 3s, 2s after the last output",
+		"trap 'echo bye; exit 1' TERM; sleep 30": "timeout in run after 3s, 3s after the last output",
+	} {
+		ws, req, _ := request(t, files{"a": "x"}, config.Job{Run: run, Timeout: 3 * time.Second})
+		if r := Run(context.Background(), ws, req); r.Cause != model.CauseTimeout || r.Reason != want {
+			t.Errorf("%s: got %q, want %q", run, r.Reason, want)
+		}
 	}
 }
 

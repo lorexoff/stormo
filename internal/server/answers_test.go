@@ -406,14 +406,28 @@ func readSlowly(t *testing.T, s *httptest.Server, piece int64, pause time.Durati
 	return err
 }
 
+type firstWrite struct {
+	http.ResponseWriter
+	at time.Time
+}
+
+func (f *firstWrite) Unwrap() http.ResponseWriter { return f.ResponseWriter }
+
+func (f *firstWrite) Write(p []byte) (int, error) {
+	if f.at.IsZero() {
+		f.at = time.Now()
+	}
+	return f.ResponseWriter.Write(p)
+}
+
 // An answer that is held in memory ends also for who reads it, but too slowly. A
 // file does not: TestSlowAnswersGoOn.
 func TestAnswersInMemoryHaveAnEnd(t *testing.T) {
 	written := make(chan time.Duration, 1)
 	s := narrow(httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-		start := time.Now()
-		_ = sendJSON(&timedWriter{ResponseWriter: rw, wait: 200 * time.Millisecond}, strings.Repeat("x", 16<<20))
-		written <- time.Since(start)
+		first := &firstWrite{ResponseWriter: rw} // to make the JSON can take seconds
+		_ = sendJSON(&timedWriter{ResponseWriter: first, wait: 200 * time.Millisecond}, strings.Repeat("x", 16<<20))
+		written <- time.Since(first.at)
 	})))
 	defer s.Close()
 	err := readSlowly(t, s, 64<<10, 20*time.Millisecond) // 5 s, and never still

@@ -41,7 +41,8 @@ func WriteAtomic(path string, perm os.FileMode, write func(io.Writer) error) (er
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	// With the dot it can only be a folder: to open a pipe would wait.
+	dir, err := os.Open(filepath.Dir(path) + "/.")
 	if err != nil {
 		return err
 	}

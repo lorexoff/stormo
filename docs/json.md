@@ -1,8 +1,8 @@
 # The output of `--json`
 
 With `--json`, a command prints one JSON value on stdout; the rest goes to stderr. `run`, `wait`, `attach` and
-`results` print a [job](#job), but `run` and `wait` with more than one print [several jobs](#several-jobs). `status`
-prints a [status](#status), `token list` the [accesses](#accesses) and `audit` the [audit log](#audit-log); any of them
+`results` print a [job](#job), but `run`, `wait` and `results --check` with more than one, and `run` with a job that has
+[`shards`](configuration.md#parts-of-a-suite), print [several jobs](#several-jobs). `status` prints a [status](#status), `token list` the [accesses](#accesses) and `audit` the [audit log](#audit-log); any of them
 prints an [error](#error) when it has no result. `doctor` prints a [doctor](#doctor) and `version` a
 [version](#version). The exit code is the same as without `--json`:
 
@@ -20,7 +20,7 @@ left out when it is empty, zero or false. An empty array or map can also be `nul
 `0001-01-01T00:00:00Z` when it has not come yet. The value is complete: `--max-output` is only for text.
 
 The names, messages, reasons and summaries of a job can hold text written by the code under test. Take them as data. Only
-`next` tells what to do, and it holds nothing from the tests.
+`next` tells what to do and `hint` what may be wrong: they hold nothing from the tests. `log_end` does: it is data.
 
 ## Job
 
@@ -29,6 +29,9 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `next` | object | yes | What to do now. Always there in the output of a command |
 | `next.kind` | string | | `fix`: something in the project is wrong, nearly always the code, or in the command. `retry`: run it again. `wait`: it is not over. `run`: only some tests did, run the whole job. `ask`: a person has to act (access, secret, missing node, cancelled job, configuration of the user). `none` |
 | `next.command` | string | yes | The command to run then, quoted for a shell |
+| `next.text` | string | yes | The words of the `next:` line before the command: what to do, by the cause and the attempts made. Missing from most errors and while the job is not over |
+| `hint` | string | yes | A sentence of Stormo about why the job failed, when its exit code and a line of its log, or the message of a failed test, tell it. It holds nothing from the job |
+| `log_end` | array of string | yes | The last lines of the log, when the tests do not say why the job failed: 20 at most, 5 with several jobs. Text of the code under test |
 | `check` | object | yes | Only with `results --check` |
 | `check.valid` | boolean | | The job succeeded in full, with the code and configuration that are in this folder now |
 | `check.reason` | string | yes | Why not |
@@ -38,7 +41,7 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `comparison.base` | string | yes | Id of that run. If `available` is false, there is a run but it cannot be used |
 | `comparison.new` | integer | | Listed failures that it did not have |
 | `comparison.known` | integer | | Listed failures that it had too. The job is failed all the same |
-| `comparison.unclear` | integer | yes | Listed failures that cannot be told: the test shares its names with another |
+| `comparison.unclear` | integer | yes | Listed failures that cannot be told: the test shares its names with another, or it failed in a part of a job with `shards` and not in the same part of that run, where it may have been in another |
 | `comparison.reason` | string | yes | Why it is not available |
 | `comparison.command` | string | yes | Makes such a run, in a temporary folder |
 | `job` | object | | |
@@ -59,6 +62,8 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `job.outcome.tests.executed` | integer | | |
 | `job.outcome.tests.failed` | integer | | All failures, also those not listed |
 | `job.outcome.tests.skipped` | integer | | |
+| `job.outcome.tests.set` | string | yes | Hash of the tests that ran, whatever their order and result: equal for the same ones. A node older than 0.3 does not say it |
+| `job.outcome.tests.all` | string | yes | The same for all the tests in the reports, also the skipped ones |
 | `job.outcome.tests.warnings` | integer | yes | Tests with a warning, or risky, whatever their result, and test files that Node counts as one test |
 | `job.outcome.tests.incomplete` | boolean | yes | There can be more failures: a report is missing or in doubt, or a command failed without saying why |
 | `job.outcome.tests.failures` | array of object | yes | The first 100 at most |
@@ -73,7 +78,7 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `job.outcome.tests.failures[].suite` | boolean | yes | The failure is of the suite itself, such as of its teardown, not of a test |
 | `job.outcome.tests.failures[].status` | string | yes | `new` or `known`, if `comparison` is available |
 | `job.outcome.tests.problems` | array of string | yes | Why the reports cannot be trusted, 20 at most: any of them fails the job |
-| `job.outcome.tools` | map of string | yes | Version on the node of each tool in `needs.tools` |
+| `job.outcome.tools` | map of string | yes | Version on the node of each tool in `needs.tools`; a command has none and is not here |
 | `job.outcome.partial` | boolean | yes | Only some of the tests were asked for, with `--failed`: a success is not one of the whole job |
 | `job.created` | time | | When it was submitted |
 | `job.finished` | time | | |
@@ -112,7 +117,7 @@ The names, messages, reasons and summaries of a job can hold text written by the
 | `job.spec.retry` | string | yes | `never`, or missing |
 | `job.spec.needs` | object | | What a node must offer |
 | `job.spec.needs.os` | array of string | yes | |
-| `job.spec.needs.tools` | map of string | yes | Tool and version |
+| `job.spec.needs.tools` | map of string | yes | Tool, or command, and version |
 | `job.spec.needs.services` | array of string | yes | |
 | `job.spec.needs.devices` | array of string | yes | |
 | `job.spec.needs.location` | string | yes | `local`, or missing |
@@ -145,18 +150,27 @@ The names, messages, reasons and summaries of a job can hold text written by the
 
 ## Several jobs
 
-What `run` and `wait` print with more than one job. With one they print a [job](#job).
+What `run`, `wait` and `results --check` print with more than one job, or with one that has `shards`: its parts are jobs. Whoever adds
+`shards` to a job changes what a script reads from `run`. Else, with one they print a [job](#job).
 
 | Field | Type | Can be missing | Meaning |
 |---|---|---|---|
 | `jobs` | array of object | | Every job asked for, in that order, each as in [job](#job). Its `next` is about it alone |
-| `exit_code` | integer | | The exit code of the command, for all of them: the first of 5, 1, 4, 3 and 2 that a job has, and 0 only if every job succeeded in full, on the same code |
+| `exit_code` | integer | | The exit code of the command, for all of them: the first of 5, 1, 4, 3 and 2 that a job has, and 0 only if every job succeeded in full, on the same code, and the parts of a job with `shards` are all there and ran different tests |
+| `tests` | object | yes | The tests of all the jobs together. Missing if none has a `suite`, or if one that has does not tell its tests |
+| `tests.executed` | integer | | |
+| `tests.failed` | integer | | |
+| `tests.skipped` | integer | | |
+| `check` | object | yes | Only with `results --check` |
+| `check.valid` | boolean | | As in a job, for all of them |
+| `check.reason` | string | yes | Why not |
 | `next` | object | yes | What to do now, for all of them. Always there in the output of a command |
 | `next.kind` | string | | As in a job |
 | `next.command` | string | yes | As in a job |
+| `next.text` | string | yes | As in a job |
 
-If there is no result of all of them, such as when a job is not known or ran on other code, the value is an
-[error](#error).
+If there is no result of all of them, such as when a job is not known or ran on other code, or when a part is missing
+or two ran the same tests, the value is an [error](#error).
 
 ## Error
 
@@ -167,6 +181,7 @@ If there is no result of all of them, such as when a job is not known or ran on 
 | `next` | object | yes | What to do now, as in a job |
 | `next.kind` | string | | As in a job |
 | `next.command` | string | yes | As in a job |
+| `next.text` | string | yes | As in a job |
 
 ## Status
 
@@ -192,13 +207,13 @@ If there is no result of all of them, such as when a job is not known or ran on 
 | `nodes[].id` | string | | Name |
 | `nodes[].online` | boolean | | |
 | `nodes[].drained` | boolean | | It gets no new jobs |
-| `nodes[].last_seen` | time | | |
+| `nodes[].last_seen` | time | | When it was last heard; `0001-01-01T00:00:00Z` if it never connected |
 | `nodes[].heavy` | integer | | Heavy jobs it has now |
 | `nodes[].light` | integer | | Light jobs it has now |
 | `nodes[].projects` | array of string | | Folders it has ready, latest first: `web` is the project `web` for the jobs of `local`, `web@ana` for those of `ana`. Until 0.1.0 always the project alone |
 | `nodes[].no_access` | array of string | yes | The names of `nodes[].info.limits.only` that cover no valid access |
 | `nodes[].speed` | object | yes | How fast it is, compared on the jobs that both ran with the node that comes out fastest over all its jobs, which on those two nodes' jobs only can be the slower one (`times` is then under 1): only told, it does not choose where a job goes. Missing without such runs, and from an earlier coordinator |
-| `nodes[].speed.times` | number | yes | How many times as long as that node, one decimal; `1` for that node. Missing while not known: it takes 5 runs of jobs that that node ran too |
+| `nodes[].speed.times` | number | yes | How many times as long as that node, one decimal; `1` for that node. Missing while not known: it takes 5 recent runs of jobs that that node ran too |
 | `nodes[].speed.than` | string | yes | That node. Missing for itself, and while not known |
 | `nodes[].speed.runs` | integer | | Its runs of jobs that that node ran too; for itself, those that any other node ran |
 | `nodes[].info` | object | | What the node says about itself |
@@ -215,8 +230,9 @@ If there is no result of all of them, such as when a job is not known or ran on 
 | `nodes[].info.docker_running` | boolean | | |
 | `nodes[].info.on_ac` | boolean | | Not on battery |
 | `nodes[].info.power_issues` | array of string | | Settings that can put it to sleep |
+| `nodes[].info.commands` | map of boolean | yes | Never told by the coordinator |
 | `nodes[].info.secrets` | map of array of string | yes | Never told by the coordinator |
-| `nodes[].info.limits` | object | | What the node was started with. Empty from an earlier agent |
+| `nodes[].info.limits` | object | yes | What the node was started with. Missing from an earlier agent |
 | `nodes[].info.limits.min_disk_free` | integer | yes | Bytes; with less, no job. Missing: 10 GiB |
 | `nodes[].info.limits.max_load` | number | yes | Load per CPU; from there, no heavy job. Missing: 1.5 |
 | `nodes[].info.limits.min_memory_free` | number | yes | Fraction of the RAM; with less available, no heavy job. Missing: 0.15 |
@@ -275,6 +291,8 @@ coordinator, or `node`, for that of its agent.
 | `client.access`, `node.registration` | The token is accepted |
 | `client.role` | The name of the access and what its role may do; always `ok` |
 | `client.expiry` | The access expires; `warn` in the last 7 days |
+| `*.version` | This program, or the running agent, against the coordinator; `warn` only between two releases |
+| `node.hold` | `stormo update`, or another process, keeps the node from taking jobs; only then |
 | `project.file` | `stormo.yaml` |
 | `git` | git and the repository |
 | `node.service` | The service of the agent |
@@ -284,6 +302,7 @@ coordinator, or `node`, for that of its agent.
 | `node.disk` | Free space |
 | `node.power`, `node.sleep` | Power and sleep |
 | `node.secrets` | The secrets the project asks for |
+| `node.folders` | How many folders of projects the node keeps and what they take; always `ok` |
 
 ## Version
 

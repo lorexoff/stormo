@@ -5,6 +5,7 @@
 | [`stormo.yaml`](#the-project-stormoyaml) | root of the project | its jobs |
 | [`stormo.services.yml`](#services) | root of the project, if a job needs services | a Compose file |
 | [`config.yaml`](#the-client-configyaml) | `~/.stormo` on each client | which coordinator to use |
+| `addresses.json` | beside each `config.yaml` | [other addresses](operations.md#another-address) of the coordinator; written by Stormo |
 | [`<project>.env`](#secrets) | `~/.stormo/secrets` on each node | the secrets of a project |
 
 The options of the coordinator and of a node are in [operations](operations.md).
@@ -76,15 +77,19 @@ the user, such as Go or npm, needs nothing here.
 | `jobs.<name>.secrets` | list of strings | none | [Secrets](#secrets) the job gets |
 | `jobs.<name>.env` | map of strings | none | Variables. `{{postgres.port}}` becomes the port of the service `postgres`. Refused: a service that is not in `needs.services`, a name that is also in `secrets` |
 | `jobs.<name>.cache_dirs` | list of strings | none | The same as `cache_dirs` of the project: it counts for all its jobs |
+| `jobs.<name>.shards` | integer | none | In how many [parts](#parts-of-a-suite) the suite runs, from 2 to 20. Refused without a `junit` suite, without both `$STORMO_SHARD` and `$STORMO_SHARDS` in `suite.run`, and without exactly one system in `needs.os`. Also refused: `location: local`, `require_executed`, either variable in `env` or in `suite.rerun`, a name over 56 characters, another job named as a part |
 | `jobs.<name>.artifacts` | list of strings | none | Patterns of files to bring back, from the root also if there is a `cwd`. If one matches nothing, a job that succeeded fails. At most 10,000 files and 2 GiB for each run |
 | `jobs.<name>.timeout` | duration | `1h` | For the whole job, setup and services included. Such as `90s` or `1h30m`; a negative one is refused |
 | `jobs.<name>.weight` | string | `heavy` | `heavy` or `light`. A node runs one heavy job and two light ones at a time; only heavy ones wait for free memory and processor |
-| `jobs.<name>.retry` | string | none | `never`: not again after a [failure of the machine](architecture.md#attempts). Without it, up to three times |
+| `jobs.<name>.retry` | string | none | `never`: not again after a [failure of the machine](architecture.md#attempts). Without it, up to three times. A job that reaches its `timeout` is not run again, with or without it |
 | `jobs.<name>.needs` | map | none | What the node must offer |
 
-A job gets `CI=true`, its `env` and secrets and, of the variables of the node, only those that programs need to work,
+A job gets `CI=true` and `STORMO_JOB=true`, its `env` and secrets and, of the variables of the node, only those that programs need to work,
 such as `PATH`, `HOME`, `LANG`, `JAVA_HOME`, `ANDROID_HOME`, `DOCKER_HOST` and the proxies. Declare any other in
 `env`.
+
+It also gets `STORMO_COMMIT` and `STORMO_DIRTY`, the commit you started from and whether you had changes, if the project
+has a commit. Its folder is a [git repository](copy.md#git-in-a-job) with the files as they were copied.
 
 When the command ends, or the job is cancelled, Stormo ends what it left running. Only a process that moved to a
 session of its own, with `setsid` or as a daemon, stays: stop it in the command.
@@ -94,14 +99,26 @@ session of its own, with `setsid` or as a daemon, stays: stop it in the command.
 | Key | Type | Default | Meaning, and what is refused |
 |---|---|---|---|
 | `jobs.<name>.needs.os` | list of strings | any | `macos`, `linux`: one of them is enough |
-| `jobs.<name>.needs.tools` | map of strings | none | Tool and version: `"*"`, `">=22"`, or a version, met by every version that begins with it: `"22"` by 22.3.0, `"22.3"` by 22.3.1 and not by 22.4.0. A pre-release such as `"1.24rc1"` must be the same text. Anything else is refused |
+| `jobs.<name>.needs.tools` | map of strings | none | Tool and version: `"*"`, `">=22"`, or a version, met by every version that begins with it: `"22"` by 22.3.0, `"22.3"` by 22.3.1 and not by 22.4.0. A pre-release such as `"1.24rc1"` must be the same text. Anything else is refused. Any other program by the name of its command, only with `"*"` |
 | `jobs.<name>.needs.services` | list of strings | none | [Services](#services) to start. Refused if not in `stormo.services.yml` |
 | `jobs.<name>.needs.devices` | list of strings | none | `ios-simulator`: a Mac with an iOS simulator that is not in use |
 | `jobs.<name>.needs.location` | string | none | `local`: the job runs only on the computer that sends it, without the coordinator: for one that signs with your keys, for example |
 
 Stormo finds these tools by itself: `android-sdk`, `bun`, `cargo`, `deno`, `docker`, `dotnet`, `flutter`, `go`,
-`gradle`, `java`, `maven`, `node`, `php`, `pnpm`, `python`, `ruby`, `rust`, `xcode`. A job that needs one that no node
-has, or that is not in this list, is refused with exit code 3. `stormo status` shows what each node has.
+`gradle`, `java`, `maven`, `node`, `php`, `pnpm`, `python`, `ruby`, `rust`, `xcode`. `stormo status` shows which of
+them each node has. A job that needs one that no node has is refused with exit code 3.
+
+Any other name is a command, such as `initdb` and `psql` above. Ask for the programs that your tests start: the job then
+goes only to a node that has them, instead of failing on one that does not. A command counts if it is in the `PATH` that
+jobs get. What the setup installs, or is in `node_modules/.bin`, is not for this key.
+
+- The version is always `"*"`: Stormo does not run the command, so it knows no version of it. The name has letters,
+  digits, `.`, `_`, `+` and `-`, 64 at most, and no folder. One job can ask for 64 commands.
+- The nodes are asked when the first job needs a command, so in the first seconds that job waits with
+  `psql not looked for yet`. From then on a job that needs a command that no node has is refused at once, with exit
+  code 3. A program that you install on a node counts within 15 seconds.
+- A node whose agent is older than 0.3 cannot tell and gets no such job. An older coordinator refuses the job with
+  `psql missing`.
 
 ### The two setups
 
@@ -180,7 +197,7 @@ jobs:
   test:
     needs:
       os: [linux, macos]
-      tools: { node: ">=22", pnpm: "*" }
+      tools: { node: ">=22", pnpm: "*", initdb: "*", psql: "*" }
       services: [postgres]
     setup: { run: pnpm db:migrate, secrets: [SEED_KEY] }
     env: { DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:{{postgres.port}}/postgres" }
@@ -201,6 +218,59 @@ jobs:
     retry: never
     run: ./release.sh
 ```
+
+### Parts of a suite
+
+With `shards: 4` the job is four jobs, `web.1of4` to `web.4of4`. Each gets its number in `STORMO_SHARD` and 4 in
+`STORMO_SHARDS`, and the command says which tests are its own:
+
+```yaml stormo.yaml
+project: example
+jobs:
+  web:
+    shards: 4
+    needs: { os: [linux] }
+    suite:
+      type: junit
+      reports: ["reports/*.xml"]
+      run: npx vitest run --shard=$STORMO_SHARD/$STORMO_SHARDS --reporter=junit --outputFile.junit=reports/junit.xml
+```
+
+`stormo run web` sends all the parts and gives one result. `stormo jobs` shows the job with `4 parts`.
+
+Pass the number to the runner:
+
+| Runner | In `suite.run` |
+|---|---|
+| Vitest | `npx vitest run --shard=$STORMO_SHARD/$STORMO_SHARDS` |
+| Jest | `npx jest --shard=$STORMO_SHARD/$STORMO_SHARDS` |
+| Playwright | `npx playwright test --shard=$STORMO_SHARD/$STORMO_SHARDS` |
+| pytest with pytest-split | `pytest --splits $STORMO_SHARDS --group $STORMO_SHARD` |
+| Go, by package | `list=$(go list ./...) && go test $(echo "$list" \| awk "NR % $STORMO_SHARDS == $STORMO_SHARD % $STORMO_SHARDS")` |
+
+The rest of the command must still write the JUnit report; for Go put the same list in a runner that does. Have no more
+parts than test files, or packages. These commands were tried only in small trials, not on real projects, and we have
+not yet run the parts of a suite on two real computers.
+
+`pnpm test -- --shard=...` loses the option, so every part runs all the tests. `pnpm test --shard=...` and `npm test --
+--shard=...` keep it. A part number written by hand, as in `vitest run --shard=1/4`, is refused: every part would
+run that share.
+
+**What a success proves.** Every part, from 1 to the last, succeeded on the same code and configuration, each ran at
+least one test, and Stormo saw no sign that two of them ran the same ones. So a suite that skips the tests of the other
+parts by itself must not run any test in more than one.
+
+**What it cannot see.**
+
+- A test that the runner puts in no part. Stormo does not know the list of your tests.
+- A command that gives every part the same share, in a form that is not refused. Stormo usually notices, because the
+  parts ran the same tests. It compares the names of the tests, so names that change at each run, with a time, a
+  random value or a port in them, hide it. It can also miss it when the computers do not skip, or do not report, the
+  same tests.
+
+Everybody who uses the project needs Stormo 0.3 before `shards` goes in `stormo.yaml`: an older client refuses the
+file. With a node or a coordinator older than 0.3, Stormo knows only how many tests each part had: if two parts had as
+many, it cannot tell, and there is no success.
 
 ### Repeating the failed tests
 
@@ -298,12 +368,13 @@ fallback: never
 | `token` | string | none, needed | Secret of your access. A file that other users can read is refused |
 | `fallback` | string | `local` | While the coordinator does not answer: `local` runs the job on this computer, if it has what the job needs; `never` ends with exit code 2 |
 
-`fallback` is the one to change by hand, and `coordinator` when its [address](operations.md#another-address) does. A
+`fallback` is the one to change by hand, and `coordinator` if its [address](operations.md#another-address) changed and
+Stormo cannot find the new one. A
 job with services runs on this computer only with `--allow-local-services`.
 
 A node has a file of its own, `~/.stormo/agent/config.yaml`, with `coordinator`, `fingerprint`, `token`, `code`, a
 hash of the code it joined with, and `only`, whose jobs it takes, such as `[ana, bob]`. `stormo agent --join -` writes
-it. Change only `coordinator`, if the [address](operations.md#another-address) does, and `only`, better with
+it. Change only `coordinator`, if a new [address](operations.md#another-address) is not found, and `only`, better with
 `stormo agent only ana,bob`: the agent reads it again by itself. Without `only` the node takes the jobs of everybody.
 With an `only` that is empty or cannot be read it takes nobody's.
 
@@ -312,4 +383,4 @@ With an `only` that is empty or cannot be read it takes nobody's.
 | Variable | Default | Meaning |
 |---|---|---|
 | `STORMO_HOME` | `~/.stormo` | Folder where Stormo keeps everything |
-| `STORMO_WAIT_LIMIT` | `9m` | How long `run`, `wait` and `attach` wait before they end with exit code 5. `0` for no limit; `--wait-limit` wins over it |
+| `STORMO_WAIT_LIMIT` | `9m` | How long `run`, `wait`, `attach` and `update` wait before they end with exit code 5. `0` for no limit; `--wait-limit` wins over it |

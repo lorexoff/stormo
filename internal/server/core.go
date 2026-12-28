@@ -19,7 +19,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lorexoff/stormo/internal/api"
@@ -105,6 +107,9 @@ type Core struct {
 	closed  bool
 	waiting map[string]*request // node id -> its open request for work
 	reasons map[string]string   // job id -> why it is waiting, as of the last pass
+	asking  []model.Job         // the queued jobs that need commands, as of the last pass
+	askers  int                 // the persons in asking: its first jobs are one of each
+	asked   map[string]int      // node id -> how many questions with several persons
 	uploads map[string]*usage   // lease -> what it stores, while uploads run
 	// Registrations that stopped being valid: how many so far, and the last one
 	// of each node and, by accessKey, of each access.
@@ -132,7 +137,8 @@ type Core struct {
 	sizes  map[string]int64
 
 	localValid bool
-	public     tlsid.Access // how others reach this coordinator, without a secret
+	public     tlsid.Access           // how others reach this coordinator, without a secret
+	told       atomic.Pointer[string] // the addresses that answers give, with commas
 
 	// Changed by tests only.
 	readyWithin   time.Duration
@@ -543,8 +549,8 @@ func (c *Core) LastRun(ctx context.Context, submitter, project, name, source str
 	return j, nil
 }
 
-// Status lists the nodes and counts the unfinished jobs. The names of the
-// secrets are left out: no project has to know those of the others.
+// Status lists the nodes and counts the unfinished jobs. The names of the secrets
+// and of the commands are left out: no project has to know those of the others.
 func (c *Core) Status(ctx context.Context) (api.Status, error) {
 	nodes, err := c.store.Nodes(ctx)
 	if err != nil {
@@ -563,7 +569,7 @@ func (c *Core) Status(ctx context.Context) (api.Status, error) {
 		h := api.HeartbeatRequest{Info: nodes[i].Info, Projects: nodes[i].Projects}
 		h.Bound()
 		nodes[i].Info, nodes[i].Projects = h.Info, h.Projects
-		nodes[i].Info.Secrets = nil
+		nodes[i].Info.Secrets, nodes[i].Info.Commands = nil, nil
 		nodes[i].NoAccess = store.Unused(nodes[i].Info.Limits.Only, accesses)
 	}
 	// One computer has nothing to be compared with. The status does not fail for this.
@@ -637,9 +643,16 @@ func (c *Core) AddNode(ctx context.Context, id string, replace bool) (string, er
 }
 
 // Announce sets the address and the fingerprint that access strings give to
-// nodes. Call it before the Handler gets requests.
-func (c *Core) Announce(host, fingerprint string) {
-	c.public = tlsid.Access{Host: host, Fingerprint: fingerprint}
+// nodes, with the other addresses of --url. Call it before the Handler gets requests.
+func (c *Core) Announce(host, fingerprint string, also ...string) {
+	c.public = tlsid.Access{Host: host, Fingerprint: fingerprint, Also: strings.Join(also, ",")}
+}
+
+// Tell sets the addresses that answers give to clients and nodes. It can be called
+// at any time.
+func (c *Core) Tell(addresses []string) {
+	told := strings.Join(tlsid.Tellable(addresses), ",")
+	c.told.Store(&told)
 }
 
 // Enroll returns what a new node needs to join, of which only a hash is kept.
@@ -752,7 +765,40 @@ func (c *Core) heartbeat(ctx context.Context, who caller, r api.HeartbeatRequest
 		return api.HeartbeatResponse{}, err
 	}
 	c.signal()
-	return api.HeartbeatResponse{Stop: stop, Only: r.Info.Limits.Only}, nil
+	return api.HeartbeatResponse{Stop: stop, Only: r.Info.Limits.Only, Look: c.look(who.node, r.Info)}, nil
+}
+
+// look returns the commands to ask a node about, in the order of asking. It goes by
+// what the node has just said of itself, not by what it was at the last pass. Each
+// time another person is the first: a node forgets old answers when there are too
+// many, and the same ones would always be asked again before those of the last.
+func (c *Core) look(nodeID string, info model.NodeInfo) []string {
+	c.mu.Lock()
+	jobs, people, first := c.asking, c.askers, 0 // jobs is replaced as a whole, never changed
+	if people > 1 {
+		if c.asked == nil {
+			c.asked = map[string]int{}
+		}
+		first = c.asked[nodeID] % people
+		c.asked[nodeID]++
+	}
+	c.mu.Unlock()
+	var names []string
+	for i := range jobs {
+		j := jobs[i]
+		if i < people {
+			j = jobs[(i+first)%people]
+		}
+		for _, name := range sched.Unanswered(j, nodeID, info) {
+			if len(names) == config.MaxCommands {
+				return names
+			}
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // Complete records the result of an attempt. Delivering it again is fine.

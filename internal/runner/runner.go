@@ -69,6 +69,8 @@ type Request struct {
 	Hide     []string          // more values that nothing told may show; no command gets them
 	Log      io.Writer
 	Only     []model.Failure // the tests to repeat, nil for the whole job
+	Commit   string          // that the copy started from, if known
+	Dirty    bool            // the copy has changes since Commit
 }
 
 // hidden is what the log and the result must not show, in every form.
@@ -99,7 +101,7 @@ func (r Result) Outcome() model.Outcome {
 		Stage: r.Stage, Reason: r.Reason, Summary: r.Summary, Tools: r.Tools, Partial: r.Partial,
 	}
 	if v := r.Verdict; v != nil {
-		o.Tests = &model.Tests{Executed: v.Executed, Failed: v.Failed, Skipped: v.Skipped, Warnings: v.Warnings, Failures: v.Failures, Problems: v.Problems, Incomplete: v.Incomplete}
+		o.Tests = &model.Tests{Executed: v.Executed, Failed: v.Failed, Skipped: v.Skipped, Set: v.Set(), All: v.All(), Warnings: v.Warnings, Failures: v.Failures, Problems: v.Problems, Incomplete: v.Incomplete}
 	}
 	o.Bound()
 	return o
@@ -113,6 +115,21 @@ type execution struct {
 	log     *syncWriter // gets nothing that is not masked
 	secrets []string    // in every form that is hidden
 	disk    atomic.Bool // the disk was full
+	// last is when a command started or wrote, before the time limit, in Unix
+	// nanoseconds: it tells a command that hangs from one that is slow.
+	last atomic.Int64
+}
+
+func (e *execution) heard() {
+	if e.ctx.Err() == nil {
+		e.last.Store(time.Now().UnixNano())
+	}
+}
+
+// Write notes the output of a command and keeps nothing.
+func (e *execution) Write(p []byte) (int, error) {
+	e.heard()
+	return len(p), nil
 }
 
 // say writes a line of Stormo's own to the log.
@@ -224,9 +241,14 @@ func run(parent context.Context, ws *workspace.Workspace, req Request) (result R
 		}
 		return infra(StageSync, model.CauseSync, err.Error())
 	}
+	if err := ws.Git(req.Manifest, req.Job.CacheDirs); err != nil {
+		return infra(StageSync, model.CauseSync, err.Error())
+	}
 
-	inherited := slices.Clip(append(platform.JobEnv(os.Environ()), "CI=true"))
-	e.env = append(inherited, pick(req.Secrets, req.Job.ProjectSetupSecrets)...)
+	inherited := slices.Clip(append(platform.JobEnv(os.Environ()), "CI=true", "STORMO_JOB=true"))
+	// Husky, which many JavaScript projects run while they install, would find the
+	// repository and write hooks: outside cache_dirs, so the setup would never last.
+	e.env = append(append(inherited, "HUSKY=0"), pick(req.Secrets, req.Job.ProjectSetupSecrets)...)
 	if failed := e.projectSetup(parent, req, warn); failed != nil {
 		return *failed
 	}
@@ -263,7 +285,12 @@ func run(parent context.Context, ws *workspace.Workspace, req Request) (result R
 	if err != nil {
 		return misconfigured(StageServices, err)
 	}
-	e.env = append(inherited, pick(req.Secrets, req.Job.Secrets)...)
+	e.env = inherited
+	// Not for the project setup, whose result outlives the commit.
+	if req.Commit != "" {
+		e.env = append(e.env, "STORMO_COMMIT="+req.Commit, "STORMO_DIRTY="+strconv.FormatBool(req.Dirty))
+	}
+	e.env = append(e.env, pick(req.Secrets, req.Job.Secrets)...)
 	for k, v := range env {
 		e.env = append(e.env, k+"="+v)
 	}
@@ -430,6 +457,7 @@ func (e *execution) run(dir, name string, args ...string) error {
 	}
 	cmd := e.command(dir, name, args...)
 	cmd.Stdout, cmd.Stderr = in, in
+	e.heard()
 	err = cmd.Start()
 	_ = in.Close()
 	if err != nil {
@@ -443,7 +471,7 @@ func (e *execution) run(dir, name string, args ...string) error {
 	masked := Mask(e.log, e.secrets)
 	copied := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(io.MultiWriter(masked, &diskWatcher{workspace: e.dir, full: &e.disk}), out)
+		_, err := io.Copy(io.MultiWriter(e, masked, &diskWatcher{workspace: e.dir, full: &e.disk}), out)
 		_ = out.Close()
 		copied <- errors.Join(err, masked.Close())
 	}()
@@ -485,13 +513,18 @@ func notStarted(err error) bool {
 	return errors.As(err, &start)
 }
 
+// exitDetails returns the exit code of a command and the signal that ended it,
+// if one did: the code is then the one a shell gives, but -1 for SIGKILL.
 func exitDetails(err error) (int, string) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
 		return -1, ""
 	}
-	if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL {
-		return -1, "killed"
+	if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		if ws.Signal() == syscall.SIGKILL {
+			return -1, "killed"
+		}
+		return 128 + int(ws.Signal()), ws.Signal().String()
 	}
 	return exit.ExitCode(), ""
 }
@@ -503,7 +536,12 @@ func stageFailure(parent, ctx context.Context, stage string, err error, req Requ
 		return Result{ExitCode: model.ExitJobFailed, Stage: stage, Cancelled: true, Reason: "cancelled"}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return infra(stage, model.CauseTimeout, fmt.Sprintf("timeout in %s after %s", stage, jobTimeout(req)))
+		reason := fmt.Sprintf("timeout in %s after %s", stage, jobTimeout(req))
+		// Services start without a command of the job, so there is nothing to hear.
+		if last, end := e.last.Load(), deadlineOf(ctx); last != 0 && stage != StageServices {
+			reason += fmt.Sprintf(", %s after the last output", end.Sub(time.Unix(0, last)).Round(time.Second))
+		}
+		return infra(stage, model.CauseTimeout, reason)
 	}
 	var start *startError
 	if errors.As(err, &start) {
@@ -514,7 +552,16 @@ func stageFailure(parent, ctx context.Context, stage string, err error, req Requ
 	if cause.Infra() {
 		return infra(stage, cause, reason)
 	}
-	return Result{ExitCode: model.ExitJobFailed, Stage: stage, Cause: cause, Reason: fmt.Sprintf("%s exited with code %d", stage, code)}
+	reason = model.ExitReason(stage, code)
+	if signal != "" {
+		reason += " (" + signal + ")"
+	}
+	return Result{ExitCode: model.ExitJobFailed, Stage: stage, Cause: cause, Reason: reason}
+}
+
+func deadlineOf(ctx context.Context) time.Time {
+	end, _ := ctx.Deadline()
+	return end
 }
 
 func jobTimeout(req Request) time.Duration {
@@ -687,12 +734,12 @@ func (e *execution) runJUnit(parent context.Context, req Request) Result {
 	case !errors.As(err, &exit):
 		unclear = true
 		problems = append(problems, "suite.run: "+err.Error())
-	case code < 0:
+	case signal != "":
 		unclear = true
 		problems = append(problems, "suite.run was ended by a signal: see the log")
 	case v.Failed > 0 && !v.Incomplete && !unclear: // the reports explain it
 	default:
-		problems = append(problems, fmt.Sprintf("suite.run exited with code %d: see the log", code))
+		problems = append(problems, model.ExitReason("suite.run", code)+": see the log")
 	}
 	v.Problems = append(problems, v.Problems...)
 	v.Passed = v.Passed && len(problems) == 0
@@ -738,7 +785,11 @@ func collect(root string, patterns []string) ([]string, error) {
 	var found []string
 	var failed error
 	for _, pattern := range patterns {
-		files, err := find(root, strings.TrimPrefix(pattern, "./"), func(string) bool { return false })
+		pattern = strings.TrimPrefix(pattern, "./")
+		// The repository that Stormo made is no result, unless it is asked for.
+		files, err := find(root, pattern, func(dir string) bool {
+			return dir == ".git" && !slices.Contains(strings.Split(pattern, "/"), dir)
+		})
 		var at *fs.PathError
 		if errors.As(err, &at) {
 			if rel, relErr := filepath.Rel(root, at.Path); relErr == nil {

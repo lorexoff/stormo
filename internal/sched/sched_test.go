@@ -155,8 +155,9 @@ func TestUnknownToolAndDevice(t *testing.T) {
 
 	check(t, choose(job(config.Needs{Tools: map[string]string{"flutter": ">=latest"}}), slow),
 		reject("", "n1: flutter unknown found, >=latest required"))
+	slow.Info.Commands = map[string]bool{"zig": false}
 	check(t, choose(job(config.Needs{Tools: map[string]string{"flutter": "*", "zig": "*"}}), slow),
-		reject("", "n1: zig missing"))
+		reject("", "n1: zig is not in the PATH of its agent"))
 	check(t, choose(job(config.Needs{Devices: []string{"ios-simulator"}}), node("n1", func(n *model.Node) { n.Info.Devices = nil })),
 		reject("", "n1: ios-simulator missing"))
 }
@@ -334,13 +335,13 @@ func TestIdleNodeNotAskingIsUnusable(t *testing.T) {
 
 func TestBusyWinsOverResources(t *testing.T) {
 	check(t, choose(job(config.Needs{}), node("n2", heavy), node("n1", loaded), node("n3", offline)),
-		wait(model.WaitBusy, "n1: load 209.0 on 10 CPUs (limit 15.0; to lift it start the node with --max-load 1000); n2: already running a heavy job; n3: offline"))
+		wait(model.WaitBusy, "n1: load 209.0 on 10 CPUs (limit 15.0; to lift it start the node with --max-load 1000); n2: already running a heavy job; n3: offline for less than a minute"))
 }
 
 func TestOfflineAndDrainedWait(t *testing.T) {
 	drained := node("n2", func(n *model.Node) { n.Drained = true; n.Heavy = 1 })
 	nodes := []model.Node{node("n1", offline, heavy), drained}
-	reason := "n1: offline; n2: draining"
+	reason := "n1: offline for less than a minute; n2: draining"
 	j := job(config.Needs{})
 	check(t, choose(j, nodes...), wait(model.WaitOffline, reason))
 

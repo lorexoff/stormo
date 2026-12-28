@@ -336,10 +336,10 @@ func (f folder) python() (proposal, bool, string) {
 	switch {
 	case f.has("uv.lock"):
 		p.setup, python = "uv sync --frozen", "uv run "
-		p.note = []string{"The nodes need uv."}
+		p.tools = append(p.tools, "uv")
 	case f.has("poetry.lock"):
 		p.setup, python, p.env = "poetry install", "poetry run ", "POETRY_VIRTUALENVS_IN_PROJECT: \"true\""
-		p.note = []string{"The nodes need poetry."}
+		p.tools = append(p.tools, "poetry")
 	default:
 		p.setup = "python3 -m venv .venv"
 		install := installed
@@ -387,7 +387,7 @@ func (f folder) php() (proposal, bool) {
 		RequireDev map[string]any `json:"require-dev"`
 	}
 	_ = json.Unmarshal([]byte(f.read("composer.json")), &c) // unreadable: nothing is found in it
-	p := proposal{kind: "php", setup: "composer install --no-interaction", tools: []string{"php"}, cache: []string{"vendor"}}
+	p := proposal{kind: "php", setup: "composer install --no-interaction", tools: []string{"php", "composer"}, cache: []string{"vendor"}}
 	junit := " --log-junit " + junitReport
 	if script := c.Scripts["test"]; script != nil {
 		p.run = "composer test"

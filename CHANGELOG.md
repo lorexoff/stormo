@@ -3,6 +3,79 @@
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can change the protocol,
 `stormo.yaml` or the output: it says so here.
 
+## 0.3.0 (2026-12-28)
+
+**What can break**
+
+- A job's folder is now a git repository. `git init && git add -A && git commit` in a job finds nothing to commit and
+  fails: remove it, or put `rm -rf .git` before it.
+- `go build` in a container with another user stops with `error obtaining VCS status`: add `-buildvcs=false`.
+- A tool that installs git hooks in the `setup` now finds a repository. Husky is told not to (`HUSKY=0`); if another
+  writes files, a warning names them and the setup runs at every job: add them to `cache_dirs`.
+- A job that reaches its `timeout` is no longer run again by itself. It ends at once as `infra_failed`.
+- What reads the text of a result must look again. A command ended by a signal exits with 128 plus its number and
+  says its name, such as `run exited with code 139 (segmentation fault)`, not -1. A timeout also says how long nothing
+  had been printed. `next:` says what to do by the cause. The title says `attempt 2` for a job that was run again. A
+  failed result has two new parts, `hint` and `end of the log`. `status` and the reasons of a waiting job say
+  `offline for 4 days`, and `never connected`. A speed not known yet says `too few recent runs to tell (2 of 5)`.
+- A node now empties folders that no job used for 30 days, caches included: the next job there is cold.
+  `--keep-folders 0` keeps them.
+- `init` now writes `uv`, `poetry` and `composer` in `needs.tools`. A coordinator older than 0.3 refuses such a job
+  with `uv missing`.
+
+**New**
+
+- `stormo update` replaces the program with a release signed by the maintainer and restarts its services, waiting for
+  the jobs of the node; if a service does not work, the program of before returns. `--check` only says what there is:
+  [updating](docs/operations.md#updating).
+- A job gets `STORMO_JOB=true`: `stormo update` refuses to run in one, which it would end halfway.
+- `stormo doctor` and `stormo status` say which computers run another release than the coordinator, and where to run
+  `stormo update`; `stormo service status` says which version runs. The answers of the coordinator to an accepted token
+  carry its version, in `Stormo-Version`.
+- The checksums of a release are signed, in `SHA256SUMS.sig`: [the signature](docs/install.md#the-signature).
+- A job runs in a git repository with one commit that holds the copy, so `git diff --exit-code`, `git status` and
+  `git ls-files` work; history does not: [git in a job](docs/copy.md#git-in-a-job). The job also gets `STORMO_COMMIT`
+  and `STORMO_DIRTY`. It needs a 0.3 agent on the node. Tried with git 2.54 on macOS and 2.39 on Linux.
+- `shards: 4` on a job with a `junit` suite runs it in four parts, on the computers that are free, with one result:
+  [parts of a suite](docs/configuration.md#parts-of-a-suite), which also says what a success cannot see. The runner
+  commands there were tried only in small trials.
+- `stormo results` with `--check` takes several ids. A result says in `tests.set` and `tests.all` which tests ran and
+  which there were.
+- `needs.tools` takes any command, such as `psql: "*"`: the job goes only to a node that has it in its `PATH`.
+- `stormo server --url` takes several addresses, with commas. The coordinator also tells clients and nodes where it
+  can be found: they use these addresses by themselves when the one in their configuration does not answer.
+- A failed result shows the last lines of its log and, when the cause is known, a hint. With `--json`: `hint`,
+  `log_end` and `next.text`.
+- `stormo agent --keep-folders` (30d). With the disk short of `--min-free-disk`, a node empties one folder at a time,
+  unused for a day at least. `stormo doctor` says how much the folders take.
+- `stormo status` says since when a node is offline.
+
+**Changed**
+
+- A named pipe that a job left in the place of a folder or a file could stop a node, or a command on its computer,
+  for ever.
+- A job could leave in its folder what refused every later job of the project: a `meta/lock` that is not a file, or a
+  broken git store. The next job now removes them.
+- Who had many jobs that ask for commands could keep those of others from being looked for. The questions to the
+  nodes now take turns by person.
+- Text that a person cannot see, such as Unicode tags, is taken out of what a result says.
+- The hints about a missing command say to install it only if the project uses it.
+- A node checks a copy that has not changed faster: about four times, with 20,000 files on a Mac.
+- An upload that is cut gives up only after two rounds in a row that bring no file.
+- golang.org/x/sys 0.51.0.
+
+**For who updates**
+
+- The step to 0.3.0 is by hand on every computer: `stormo update` comes with it, and does the next ones.
+- Update the coordinator first, then the nodes, then the clients. The protocol is the same, so older nodes and clients
+  go on working meanwhile.
+- Before `shards` goes in a `stormo.yaml`, update the coordinator, the nodes and everybody who uses the project: an
+  older client refuses the file. A script that reads `run --json` gets several jobs for such a job, not one.
+- A command in `needs.tools` needs a 0.3 coordinator and a 0.3 agent on the node.
+- A client of 0.2.0 refuses an access string that holds more than one address.
+- To go back to 0.2.0: install the coordinator again with one address in `--url`, or it does not start. Take
+  `--keep-folders` out of the agent's service, and out of `stormo.yaml` what 0.2.0 does not know.
+
 ## 0.2.0 (2026-12-24)
 
 Several people can share some computers and keep others for themselves: [an office](docs/office.md).

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 // ClashError means that a disk takes two names for the same, so the content of
@@ -72,7 +74,12 @@ func (f *Folders) Has(p string) (bool, error) {
 }
 
 func (f *Folders) list(dir string) (map[string]bool, error) {
-	d, err := f.root.Open(filepath.FromSlash(dir))
+	at, err := nowait.RootIn(f.root, filepath.FromSlash(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer at.Close()
+	d, err := at.Open(".")
 	if err != nil {
 		return nil, err
 	}

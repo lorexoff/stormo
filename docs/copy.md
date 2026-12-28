@@ -3,6 +3,56 @@
 A job runs on a copy of the project: the tracked files as they are on the disk, uncommitted changes included, and the
 new files that git does not ignore. `snapshot.exclude` in `stormo.yaml` leaves files out.
 
+The copy is a git repository of its own, with one commit that holds the files as they were copied. `git diff`,
+`git status` and `git ls-files` tell what the job changed. It has no history, branches, tags or remote:
+`STORMO_COMMIT` is the commit you started from, `STORMO_DIRTY` says if you had changes.
+
+## Git in a job
+
+Stormo makes the repository again for each job, on a node and on your computer alike. Nothing of your own `.git` is in
+it: no settings, hooks, addresses or credentials.
+
+What works:
+
+- `git diff --exit-code` after a generator or a formatter, `git status --porcelain`, `git ls-files`, `git stash`,
+  `git checkout -- file`, `git worktree add`. `git commit` needs a name and an address, as everywhere. What a job
+  commits is gone with the next one.
+- Your uncommitted changes and new files are *in* the commit: `git diff` tells what the job changed, not what you did.
+- What the job makes and a `.gitignore` of the project covers is not reported, and neither are the `cache_dirs`. The
+  node does not know a `.gitignore` above `stormo.yaml`, `.git/info/exclude`, nor your own `core.excludesFile`.
+- Files left out with `snapshot.exclude` are not in the commit, so they do not count as deleted.
+- Git compares the files byte for byte: the filters and line endings of `.gitattributes` do nothing here.
+
+What does not: history, `git blame`, `git describe`, `git merge-base`, `origin/main`, and the tools that compare with
+another commit, such as `nx affected`, `turbo --affected` and `changeset status`. They fail with an error of git, such
+as `Not a valid object name origin/main`. Run them where the history is.
+
+The commit has always the same date and author, so the same files have the same hash. It is not the hash of your
+commit, which the job and its own setup find in the environment:
+
+| Variable | Value |
+|---|---|
+| `STORMO_COMMIT` | the commit you started from, 40 or 64 hexadecimal digits |
+| `STORMO_DIRTY` | `true` if the copy has changes since that commit, else `false` |
+
+Neither is set if the project has no commit yet. The setup of the project does not get them, because its result is kept
+for other commits. If the same code is submitted again while its job runs, that job goes on with the commit of the
+first time.
+
+Two kinds of commands need a change:
+
+- `git init && git add -A && git commit`, to have a repository in the job, now finds nothing to commit and fails.
+  Remove it, or put `rm -rf .git` before it.
+- `go build` in a container with another user stops with `error obtaining VCS status`, because git refuses a
+  repository of somebody else: add `-buildvcs=false`. Outside a container, Go writes in the program the hash of the
+  commit of the copy: use `STORMO_COMMIT` for yours.
+
+The `setup` of the project gets `HUSKY=0`: husky would find the repository and install its hooks, which no job needs. If
+another tool writes files because it finds a repository, the result has a warning that names them: add them to
+`cache_dirs`, or the setup runs at every job.
+
+An artifact pattern such as `**` leaves `.git` out, unless it names it.
+
 ## Files that git does not look at
 
 A file marked with `git update-index --assume-unchanged` or `git update-index --skip-worktree` is copied as it is on

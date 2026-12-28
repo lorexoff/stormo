@@ -21,6 +21,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/tlsid"
 )
 
@@ -87,7 +88,7 @@ func (a *agent) loadSpool() error {
 			continue
 		}
 		at := &attempt{lease: e.Name(), dir: filepath.Join(a.cfg.SpoolDir, e.Name())}
-		b, err := os.ReadFile(filepath.Join(at.dir, "attempt.json"))
+		b, err := nowait.ReadFile(filepath.Join(at.dir, "attempt.json"))
 		if err == nil {
 			err = json.Unmarshal(b, &at.record)
 		}
@@ -123,7 +124,7 @@ func (a *agent) keepArtifacts(ctx context.Context, at *attempt, workspace string
 		}
 		return err
 	}
-	root, err := os.OpenRoot(workspace)
+	root, err := nowait.Root(workspace)
 	if err != nil {
 		return giveUp(names, err)
 	}
@@ -163,7 +164,7 @@ func keepFile(ctx context.Context, root *os.Root, name, target string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("not a regular file")
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // G304: a numbered file in the spool
+	out, err := nowait.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC) // a job can name it beforehand
 	if err != nil {
 		return err
 	}
@@ -253,7 +254,7 @@ func (a *agent) streamLog(ctx context.Context, at *attempt) {
 
 // sendLog sends what was added to the log, block by block.
 func (a *agent) sendLog(ctx context.Context, at *attempt) error {
-	f, err := os.Open(at.logFile())
+	f, err := nowait.Open(at.logFile()) // a job can replace what is in the spool
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -393,7 +394,7 @@ func (a *agent) sendFiles(ctx context.Context, at *attempt, o *model.Outcome) er
 }
 
 func (a *agent) sendArtifact(ctx context.Context, at *attempt, n int, name string) error {
-	f, err := os.Open(artifactFile(at.dir, n))
+	f, err := nowait.Open(artifactFile(at.dir, n))
 	if err != nil {
 		return localError{err}
 	}
@@ -532,7 +533,22 @@ func (a *agent) do(req *http.Request) (*http.Response, error) {
 		_ = res.Body.Close()
 		return nil, fmt.Errorf("not a stormo coordinator (it answered with status %d)", res.StatusCode)
 	}
-	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusNoContent {
+	if told := res.Header.Get(api.HeaderAddresses); told != "" && a.cfg.Told != nil {
+		a.cfg.Told(told)
+	}
+	accepted := res.StatusCode == http.StatusOK || res.StatusCode == http.StatusNoContent
+	// A coordinator of another protocol refuses this agent and can say its version:
+	// "stormo update" then knows where to go. An earlier one says none.
+	if version := model.OneLine(res.Header.Get(api.HeaderVersion), 64); accepted || version != "" {
+		a.mu.Lock()
+		changed := a.state.Coordinator != version
+		a.state.Coordinator = version
+		a.mu.Unlock()
+		if changed {
+			a.tell()
+		}
+	}
+	if accepted {
 		return res, nil
 	}
 	defer res.Body.Close()

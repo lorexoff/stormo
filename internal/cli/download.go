@@ -16,6 +16,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 // saved says which job a run folder holds: ids start again when the data of the
@@ -47,7 +48,7 @@ func (a *App) download(ctx context.Context, c *client, dir string, j model.Job) 
 	const marker = "saved.json"
 	var have saved
 	unfinished := false // an earlier download of this job did not finish
-	if b, err := root.ReadFile(marker); err == nil && json.Unmarshal(b, &have) == nil {
+	if b, err := nowait.ReadFileIn(root, marker); err == nil && json.Unmarshal(b, &have) == nil {
 		switch {
 		case !have.Created.Equal(j.Created):
 			if err := empty(root, dir); err != nil {
@@ -220,7 +221,8 @@ func saveArtifact(root *os.Root, name string, r io.Reader) error {
 }
 
 func create(root *os.Root, name string, flag int, r io.Reader) error {
-	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|flag, 0o600)
+	// A job of this computer can put a pipe where a later result goes.
+	f, err := nowait.OpenFileIn(root, name, os.O_CREATE|os.O_WRONLY|flag)
 	if err != nil {
 		return err
 	}

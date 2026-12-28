@@ -70,8 +70,8 @@ there is one, up to three attempts in all:
 | Failed because of | Again |
 |---|---|
 | a node that disappeared, memory, disk, the copy, services, a program that is not there, an agent that was stopped | yes |
-| the setup, or the time limit | once |
-| the command, the tests, missing artifacts, the configuration | no |
+| the setup | once |
+| the command, the tests, missing artifacts, the configuration, the time limit | no |
 
 With `retry: never`, a job that has started never starts again. What happens when a node disappears, and why a job can
 for a moment run twice but has one result, is in [leases](decisions/leases.md).
@@ -86,7 +86,7 @@ for a moment run twice but has one result, is in [leases](decisions/leases.md).
 | `internal/snapshot` | the copy of the project, on the client |
 | `internal/server`, `internal/store`, `internal/archive`, `internal/sched` | the coordinator: requests, database, contents, choice of the node |
 | `internal/agent` | the node: heartbeats, requests for work, delivery |
-| `internal/runner`, `internal/workspace`, `internal/services`, `internal/report`, `internal/mask` | a job: commands, folder, containers, reports, hidden secrets |
+| `internal/runner`, `internal/workspace`, `internal/services`, `internal/report`, `internal/mask`, `internal/nowait` | a job: commands, folder, containers, reports, hidden secrets, files that a job may have replaced |
 | `internal/platform`, `internal/service` | what differs between macOS and Linux |
 | `internal/sim` | a simulation of nodes and networks that fail, for the tests |
 

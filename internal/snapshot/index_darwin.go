@@ -2,7 +2,8 @@ package snapshot
 
 import "syscall"
 
-func changeTime(st *syscall.Stat_t) int64 { return st.Ctimespec.Nano() }
+// ChangeTime is when anything of a file last changed, in nanoseconds.
+func ChangeTime(st *syscall.Stat_t) int64 { return st.Ctimespec.Nano() }
 
 // localDisk accepts only APFS. A network folder has the dates of another clock,
 // and exFAT has no date for a change of the dates.

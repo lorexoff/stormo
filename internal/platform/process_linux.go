@@ -27,6 +27,9 @@ func ProcessStart(pid int) (string, error) {
 // as they can be known.
 func GroupDirs(_ context.Context, pgid int) []string { return procGroupDirs(pgid) }
 
+// groupEnding is for macOS: here a signal reaches what has not ended yet.
+func groupEnding(int) bool { return false }
+
 // processEnded reports whether pid has ended and waits to be collected.
 func processEnded(pid int) bool {
 	stat, err := readSys(fmt.Sprintf("proc/%d/stat", pid))

@@ -1,0 +1,88 @@
+Scope: 2 of 3 workspace projects
+a test$ node --max-old-space-size=30 oom.js
+b test$ node --max-old-space-size=30 oom.js
+a test: <--- Last few GCs --->
+a test: [34650:0x7bb140c000]       17 ms: Mark-Compact 29.8 (62.6) -> 29.8 (62.6) MB, pooled: 0 MB, 0.83 / 0.00 ms  (average mu = 0.752, current mu = 0.167) allocation failure; scavenge might not succeed
+a test: FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+a test: ----- Native stack trace -----
+a test:  1: 0x100da42e4 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+a test:  2: 0x100fa4868 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+a test:  3: 0x101204498 v8::internal::Heap::stack() [/usr/local/bin/node]
+a test:  4: 0x101202380 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/usr/local/bin/node]
+b test: <--- Last few GCs --->
+b test: [34665:0x7ca740c000]       18 ms: Mark-Compact 29.8 (62.6) -> 29.8 (62.6) MB, pooled: 0 MB, 1.12 / 0.00 ms  (average mu = 0.732, current mu = 0.129) allocation failure; scavenge might not succeed
+b test: FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+b test: ----- Native stack trace -----
+b test:  1: 0x104d7c2e4 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+b test:  2: 0x104f7c868 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+b test:  3: 0x1051dc498 v8::internal::Heap::stack() [/usr/local/bin/node]
+b test:  4: 0x1051da380 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/usr/local/bin/node]
+a test:  5: 0x1011f6ea8 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType, v8::internal::AllocationOrigin, v8::internal::AllocationAlignment) [/usr/local/bin/node]
+a test:  6: 0x1011c2e50 v8::internal::FactoryBase<v8::internal::Factory>::NewFixedDoubleArray(int, v8::internal::AllocationType) [/usr/local/bin/node]
+b test:  5: 0x1051ceea8 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType, v8::internal::AllocationOrigin, v8::internal::AllocationAlignment) [/usr/local/bin/node]
+a test:  7: 0x1013c3de0 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::ConvertElementsWithCapacity(v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::FixedArrayBase>, v8::internal::ElementsKind, unsigned int, unsigned int, unsigned int) [/usr/local/bin/node]
+b test:  6: 0x10519ae50 v8::internal::FactoryBase<v8::internal::Factory>::NewFixedDoubleArray(int, v8::internal::AllocationType) [/usr/local/bin/node]
+b test:  7: 0x10539bde0 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::ConvertElementsWithCapacity(v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::FixedArrayBase>, v8::internal::ElementsKind, unsigned int, unsigned int, unsigned int) [/usr/local/bin/node]
+a test:  8: 0x1013c3c34 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::GrowCapacityAndConvertImpl(v8::internal::DirectHandle<v8::internal::JSObject>, unsigned int) [/usr/local/bin/node]
+b test:  8: 0x10539bc34 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::GrowCapacityAndConvertImpl(v8::internal::DirectHandle<v8::internal::JSObject>, unsigned int) [/usr/local/bin/node]
+a test:  9: 0x1013c39f8 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::SetLengthImpl(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int, v8::internal::DirectHandle<v8::internal::FixedArrayBase>) [/usr/local/bin/node]
+a test: 10: 0x10153d528 v8::internal::JSArray::SetLength(v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int) [/usr/local/bin/node]
+b test:  9: 0x10539b9f8 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::SetLengthImpl(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int, v8::internal::DirectHandle<v8::internal::FixedArrayBase>) [/usr/local/bin/node]
+a test: 11: 0x1013975fc v8::internal::ArrayConstructInitializeElements(v8::internal::DirectHandle<v8::internal::JSArray>, v8::internal::Arguments<(v8::internal::ArgumentsType)1>*) [/usr/local/bin/node]
+b test: 10: 0x105515528 v8::internal::JSArray::SetLength(v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int) [/usr/local/bin/node]
+a test: 12: 0x101659104 v8::internal::Runtime_NewArray(int, unsigned long*, v8::internal::Isolate*) [/usr/local/bin/node]
+b test: 11: 0x10536f5fc v8::internal::ArrayConstructInitializeElements(v8::internal::DirectHandle<v8::internal::JSArray>, v8::internal::Arguments<(v8::internal::ArgumentsType)1>*) [/usr/local/bin/node]
+a test: 13: 0x101cbdf74 Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit [/usr/local/bin/node]
+b test: 12: 0x105631104 v8::internal::Runtime_NewArray(int, unsigned long*, v8::internal::Isolate*) [/usr/local/bin/node]
+a test: 14: 0x101db0ca8 Builtins_ConstructHandler [/usr/local/bin/node]
+b test: 13: 0x105c95f74 Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit [/usr/local/bin/node]
+a test: 15: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 14: 0x105d88ca8 Builtins_ConstructHandler [/usr/local/bin/node]
+a test: 16: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 15: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 17: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 16: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 18: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 17: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 19: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 18: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 20: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 19: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 21: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 20: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 22: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 21: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 23: 0x101c20bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+b test: 22: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 24: 0x101c1e8cc Builtins_JSEntryTrampoline [/usr/local/bin/node]
+b test: 23: 0x105bf8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+a test: 25: 0x101c1e570 Builtins_JSEntry [/usr/local/bin/node]
+b test: 24: 0x105bf68cc Builtins_JSEntryTrampoline [/usr/local/bin/node]
+a test: 26: 0x1011486e4 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+b test: 25: 0x105bf6570 Builtins_JSEntry [/usr/local/bin/node]
+b test: 26: 0x1051206e4 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+b test: 27: 0x105120048 v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>) [/usr/local/bin/node]
+b test: 28: 0x104f947e0 v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*) [/usr/local/bin/node]
+b test: 29: 0x104d5574c node::builtins::BuiltinLoader::CompileAndCall(v8::Local<v8::Context>, char const*, node::Realm*) [/usr/local/bin/node]
+a test: 27: 0x101148048 v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>) [/usr/local/bin/node]
+a test: 28: 0x100fbc7e0 v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*) [/usr/local/bin/node]
+b test: 30: 0x104e1c960 node::Realm::ExecuteBootstrapper(char const*) [/usr/local/bin/node]
+a test: 29: 0x100d7d74c node::builtins::BuiltinLoader::CompileAndCall(v8::Local<v8::Context>, char const*, node::Realm*) [/usr/local/bin/node]
+b test: 31: 0x104d32b58 node::StartExecution(node::Environment*, char const*) [/usr/local/bin/node]
+a test: 30: 0x100e44960 node::Realm::ExecuteBootstrapper(char const*) [/usr/local/bin/node]
+b test: 32: 0x104d32aac node::StartExecution(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>) [/usr/local/bin/node]
+b test: 33: 0x104c8188c node::LoadEnvironment(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>, std::__1::function<void (node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>) [/usr/local/bin/node]
+a test: 31: 0x100d5ab58 node::StartExecution(node::Environment*, char const*) [/usr/local/bin/node]
+b test: 34: 0x104dd005c node::NodeMainInstance::Run() [/usr/local/bin/node]
+a test: 32: 0x100d5aaac node::StartExecution(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>) [/usr/local/bin/node]
+b test: 35: 0x104d36344 node::Start(int, char**) [/usr/local/bin/node]
+b test: 36: 0x197158d7c start [/usr/lib/dyld]
+a test: 33: 0x100ca988c node::LoadEnvironment(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>, std::__1::function<void (node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>) [/usr/local/bin/node]
+a test: 34: 0x100df805c node::NodeMainInstance::Run() [/usr/local/bin/node]
+a test: 35: 0x100d5e344 node::Start(int, char**) [/usr/local/bin/node]
+a test: 36: 0x197158d7c start [/usr/lib/dyld]
+b test: Failed
+/home/ana/web/b:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  api@1.0.0 test: `node --max-old-space-size=30 oom.js`
+Command failed with signal "SIGABRT"
+ WARN   Local package.json exists, but node_modules missing, did you mean to install?

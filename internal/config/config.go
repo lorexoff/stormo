@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 const (
@@ -87,8 +89,11 @@ type Job struct {
 	Env       map[string]string `yaml:"env" json:"env,omitempty"`
 	Suite     *Suite            `yaml:"suite" json:"suite,omitempty"`
 	CacheDirs []string          `yaml:"cache_dirs" json:"cache_dirs,omitempty"`
-	Artifacts []string          `yaml:"artifacts" json:"artifacts,omitempty"`
-	Timeout   time.Duration     `yaml:"timeout" json:"timeout,omitempty"`
+	// Shards is in how many parts the client cuts the suite: see Parts. A job
+	// that travels has none, so it is not in the JSON.
+	Shards    *int          `yaml:"shards" json:"-"`
+	Artifacts []string      `yaml:"artifacts" json:"artifacts,omitempty"`
+	Timeout   time.Duration `yaml:"timeout" json:"timeout,omitempty"`
 
 	// ProjectSetupSecrets are Project.SetupSecrets, for the setup of the project
 	// that travels with the job. Whoever starts or submits the job sets them.
@@ -238,7 +243,7 @@ func Load(root string) (*Project, *Services, error) {
 
 // LoadServices reads stormo.services.yml, if the project has one.
 func LoadServices(root string) (*Services, error) {
-	b, err := os.ReadFile(filepath.Join(root, ServicesFile)) //nolint:gosec // G304: fixed file name in the project root
+	b, err := nowait.ReadFile(filepath.Join(root, ServicesFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return &Services{Provides: map[string][]string{}}, nil
 	}

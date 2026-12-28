@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 const (
@@ -76,7 +78,7 @@ func readAll(root *os.Root, files []string, parents map[string]bool, idx *index)
 				}
 				// Paths are then looked up from their folder and not from root, which
 				// opens every folder above them each time.
-				at, err := root.OpenRoot(filepath.FromSlash(b.dir))
+				at, err := nowait.RootIn(root, filepath.FromSlash(b.dir))
 				for _, i := range b.files {
 					if err != nil {
 						results[i] = read(root, files[i], files[i], idx, buf)

@@ -144,7 +144,8 @@ stormo server --listen :7711 --url build.example.com:7711
 - `--listen :7711` accepts connections from the network. They are always encrypted.
 - `--url` is the name or address by which the other computers reach this one. It goes into the access strings, so it
   must work there: try `ping build.example.com` on the second computer. Without a name, use the address, such as
-  `--url 192.0.2.10:7711`, and make sure that the router does not change it.
+  `--url 192.0.2.10:7711`, and reserve that address in the router, so that it does not change. There can be [more than
+  one](operations.md#another-address), with commas.
 - If this computer has a firewall, let it accept connections to port 7711 over TCP. Nodes and clients open the
   connection to the coordinator, never the other way: only this computer needs an open port.
 
@@ -180,16 +181,16 @@ A job goes to a node that has [what it needs](configuration.md#what-a-node-must-
 
 ### From another network
 
-To reach the coordinator from away, put the computers in one VPN, and give `--url` the address or name that the
-coordinator's computer has in it:
+To reach the coordinator from away, put the computers in one VPN, and give `--url` the address of the local network and
+that which the coordinator's computer has in the VPN:
 
 ```sh
-stormo server --listen :7711 --url 198.51.100.10:7711
+stormo server --listen :7711 --url 192.0.2.10:7711,198.51.100.10:7711
 ```
 
 Do not open the port to the internet for this. One coordinator answers on all its addresses at once, always with the
-same key. So a computer may use the address of the VPN and another that of the local network: [how to change
-it](operations.md#another-address). With `--listen 198.51.100.10:7711` instead, the coordinator does not start while
+same key, and clients and nodes [use the one that answers](operations.md#another-address). With `--listen
+198.51.100.10:7711` instead, the coordinator does not start while
 the VPN is off.
 
 With some VPNs a computer does not reach its own address in the VPN. If the client or the node on the coordinator's

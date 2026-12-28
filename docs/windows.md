@@ -20,7 +20,7 @@ sudo loginctl enable-linger "$USER"
 ```
 
 Then [join as a node](quick-start.md#join) and make it [start by itself](operations.md#services). The
-coordinator must be reachable from Ubuntu: a name that ends in `.local` was not for us, an address was. The node opens the connection, so
+coordinator must be reachable from Ubuntu: a name that ends in `.local` did not work for us, an address did. The node opens the connection, so
 Windows needs no open port.
 
 ## Keep Ubuntu on
@@ -40,8 +40,32 @@ Register-ScheduledTask -TaskName 'Stormo - keep Ubuntu running' -Action $run -Tr
 
 `Unregister-ScheduledTask -TaskName 'Stormo - keep Ubuntu running'` takes it away.
 
-A laptop must also not sleep: `powercfg /change standby-timeout-ac 0`, and "Do nothing" for the closed lid in the power
-options.
+## Laptops as nodes
+
+A laptop must not sleep: in a terminal as administrator, `powercfg /change standby-timeout-ac 0`, and "Do nothing" for
+the closed lid in the power options.
+
+That may not be enough. Software of the maker of the computer can put it to sleep or hibernate it by itself: we have seen
+it on a laptop that went offline for days. Turn hibernation off:
+
+```powershell
+powercfg /hibernate off
+```
+
+This also turns Fast Startup off. To see what happened, open Event Viewer, Windows Logs, System, and look at the events of
+Kernel-Power: 42 says that the computer went to sleep, 187 that a program asked for it, and its Details tab names the
+program. Or in PowerShell:
+
+```powershell
+Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=42,187} -MaxEvents 20 |
+  ForEach-Object ToXml
+```
+
+## A new address of the coordinator
+
+WSL 2 with its default network, NAT, cannot resolve `.local`. A node there finds a new address of the coordinator only
+through a DNS name, a VPN address that Windows can reach, or not at all. Reserve the address of the coordinator in the
+router: [another address](operations.md#another-address).
 
 ## Good to know
 

@@ -1,7 +1,11 @@
 package platform
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -109,5 +113,33 @@ func TestAnEndedProcessIsNotAlive(t *testing.T) {
 	began := time.Now()
 	if !EndGroup(pid) || !EndProcess(pid, start) || time.Since(began) > time.Second {
 		t.Errorf("after %s the group is alive: %v", time.Since(began), GroupAlive(pid))
+	}
+}
+
+// On macOS signals no longer reach a group whose processes are in their exit, and
+// they are still there: who was told that a job is over found it.
+func TestEndGroupWaitsForTheExit(t *testing.T) {
+	for range 200 { // without the wait about one in a hundred is found
+		file := filepath.Join(t.TempDir(), "pid")
+		cmd := exec.Command("sh", "-c", "sleep 300 & echo $! >"+file+".tmp; mv "+file+".tmp "+file+"; wait")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := 0
+		for end := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+			b, _ := os.ReadFile(file)
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		if !EndGroup(cmd.Process.Pid) || pid == 0 {
+			t.Fatalf("process %d of group %d was not ended", pid, cmd.Process.Pid)
+		}
+		if syscall.Kill(pid, 0) == nil && !processEnded(pid) {
+			// It can have ended for good between the two questions.
+			if _, err := ProcessStart(pid); err == nil {
+				t.Fatalf("process %d is still there", pid)
+			}
+		}
+		_ = cmd.Wait()
 	}
 }

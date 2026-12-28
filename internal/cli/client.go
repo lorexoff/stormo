@@ -23,6 +23,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/tlsid"
 )
 
@@ -48,7 +49,7 @@ type userConfig struct {
 
 // readPrivate reads a file that holds a token: nobody else may access it.
 func readPrivate(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: the user's own file
+	f, err := nowait.Open(path) // a job of this user can replace it
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +181,7 @@ type client struct {
 	cfg    userConfig
 	source string // where cfg is from, for messages
 	http   *http.Client
+	book   *addressBook // of the client, unless a caller makes it that of the node
 }
 
 // client reads the configuration; without one it has said why.
@@ -210,11 +212,17 @@ func (a *App) newClient(cfg userConfig, source string) (*client, error) {
 	if a.dial == nil {
 		transport.DialContext = (&net.Dialer{Timeout: dialLimit}).DialContext
 	}
-	return &client{cfg: cfg, source: source, http: &http.Client{
+	book := newAddressBook(a.Home, cfg.Coordinator, cfg.Fingerprint)
+	c := &client{cfg: cfg, source: source, book: book, http: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}}
+	tlsid.UseAddresses(transport, dialLimit, func() []string { return c.book.list() })
+	return c, nil
 }
+
+// useBook is for a client that acts for the node, before its first request.
+func (c *client) useBook(b *addressBook) { c.book = b }
 
 // noAnswer means that the coordinator did not answer.
 type noAnswer struct{ err error }
@@ -232,8 +240,9 @@ func notSent(err error) bool {
 type refusal struct {
 	code    int
 	message string
-	status  int  // HTTP, 0 when not from an answer
-	foreign bool // the answer is not from a coordinator
+	status  int    // HTTP, 0 when not from an answer
+	foreign bool   // the answer is not from a coordinator
+	version string // of the coordinator, if it said it
 }
 
 func (e *refusal) Error() string { return e.message }
@@ -286,11 +295,14 @@ func (c *client) once(ctx context.Context, method, path string, body io.Reader) 
 		if errors.As(err, &cert) || errors.Is(err, tlsid.ErrFingerprint) {
 			return nil, &refusal{code: model.ExitConfig, message: err.Error()}
 		}
-		return nil, &noAnswer{err}
+		return nil, &noAnswer{withoutURL(err)}
 	}
 	// Only an answer with the protocol header is from a coordinator: another
 	// server must never be taken at its word.
 	stormo := res.Header.Get(api.HeaderProtocol) != ""
+	if stormo {
+		c.book.learn(res.Header.Get(api.HeaderAddresses))
+	}
 	if stormo && res.StatusCode >= 200 && res.StatusCode < 300 {
 		return res, nil
 	}
@@ -302,7 +314,7 @@ func (c *client) once(ctx context.Context, method, path string, body io.Reader) 
 		if res.StatusCode == http.StatusUnauthorized {
 			e.Error += " (check the token in " + c.source + ")"
 		}
-		return nil, &refusal{code: e.ExitCode, message: e.Error, status: res.StatusCode}
+		return nil, &refusal{code: e.ExitCode, message: e.Error, status: res.StatusCode, version: res.Header.Get(api.HeaderVersion)}
 	}
 	code := model.ExitConfig
 	if res.StatusCode >= 500 {

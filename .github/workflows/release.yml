@@ -37,6 +37,10 @@ jobs:
           [ "$type" = tag ] || fail "the tag is not signed"
           verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)
           [ "$verified" = true ] || fail "GitHub cannot verify the signature of the tag"
+          # What is signed is what the tag says inside: a name can be moved to an old tag.
+          read -r name kind < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq '.tag + " " + .object.type')
+          [ "$name" = "$GITHUB_REF_NAME" ] || fail "the signed tag is $name, not $GITHUB_REF_NAME"
+          [ "$kind" = commit ] || fail "the tag is not of a commit"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "the tag is not on main"
           green=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push \
             --commit "$GITHUB_SHA" --status success --json databaseId --jq length)

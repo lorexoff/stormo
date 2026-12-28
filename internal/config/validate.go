@@ -30,6 +30,19 @@ func ValidSecretName(s string) bool { return secretName.MatchString(s) }
 // every version that begins with its components, or ">=" and one.
 var version = regexp.MustCompile(`^\s*(\*|(>=\s*)?v?\d+(\.\d+)*([-+]?[A-Za-z][0-9A-Za-z.+-]*)?)\s*$`)
 
+// Tools are the names in needs.tools whose version a node finds by itself. Any other
+// is a command, that a node only looks for in the PATH.
+var Tools = []string{"android-sdk", "bun", "cargo", "deno", "docker", "dotnet", "flutter", "go", "gradle",
+	"java", "maven", "node", "php", "pnpm", "python", "ruby", "rust", "xcode"}
+
+// MaxCommands is how many commands one job can ask for.
+const MaxCommands = 64
+
+var command = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}$`)
+
+// ValidCommand reports whether s can name a command: never a path, nor an option.
+func ValidCommand(s string) bool { return command.MatchString(s) }
+
 // secretNames reports the entries that cannot name a variable.
 func secretNames(where string, names []string) []error {
 	var errs []error
@@ -97,6 +110,12 @@ func Validate(p *Project, s *Services, root string) []error {
 			errs = append(errs, fmt.Errorf("%s: invalid job name %q", ProjectFile, name))
 		}
 		errs = append(errs, validateJob(name, p.Jobs[name], s, root)...)
+		parts, _ := Parts(name, p.Jobs[name])
+		for _, part := range parts {
+			if _, taken := p.Jobs[part]; taken {
+				errs = append(errs, fmt.Errorf("job %s: a part of it is named %s, as another job is: rename that job", name, part))
+			}
+		}
 	}
 	return errs
 }
@@ -171,6 +190,9 @@ func validateJob(name string, j Job, s *Services, root string) []error {
 	}
 	if j.Suite != nil {
 		validateSuite(j.Suite, root, fail)
+	}
+	if j.Shards != nil {
+		validateShards(name, j, fail)
 	}
 	return errs
 }

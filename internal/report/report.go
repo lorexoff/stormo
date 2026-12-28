@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 // Package is one workspace package with a test script.
@@ -39,8 +41,29 @@ type Verdict struct {
 	Incomplete bool `json:"incomplete,omitempty"`
 	// Ran counts the executed tests with each key.
 	Ran map[string]int `json:"-"`
+	// Off are the keys of the skipped ones.
+	Off []string `json:"-"`
 	// FailedPackages are the dirs whose report holds at least one failure.
 	FailedPackages []string `json:"failed_packages,omitempty"`
+}
+
+// Set is a hash of the keys of the tests that ran, empty if none did: it tells
+// whether two runs ran the same ones.
+func (v Verdict) Set() string {
+	return hashOf(slices.Collect(maps.Keys(v.Ran)))
+}
+
+// All is Set with the tests that were skipped too.
+func (v Verdict) All() string {
+	return hashOf(slices.AppendSeq(slices.Clone(v.Off), maps.Keys(v.Ran)))
+}
+
+func hashOf(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	slices.Sort(keys)
+	return model.TestKey(slices.Compact(keys)...)
 }
 
 // Packages lists what `pnpm -r test` would run for the suite's filters.
@@ -67,7 +90,7 @@ func Packages(root string, s *config.Suite) ([]Package, error) {
 		if rel == "." || !config.InSuite(s, rel) {
 			return nil
 		}
-		b, err := os.ReadFile(p) //nolint:gosec // G304: package.json found by walking the root
+		b, err := nowait.ReadFile(p)
 		if err != nil {
 			return err
 		}
@@ -206,6 +229,7 @@ func (v *Verdict) count(c testCase, key string, required []*requirement, values 
 	}
 	if c.Failure == nil && c.Skipped {
 		v.Skipped++
+		v.Off = append(v.Off, key)
 		return
 	}
 	v.Executed++
@@ -259,7 +283,7 @@ func (v *Verdict) fail(f model.Failure, key string, whole func(string) string) {
 }
 
 func readPackageReport(path string, secrets []string) (junitReport, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: report path chosen by the runner
+	f, err := nowait.Open(path)
 	if err != nil {
 		return junitReport{}, err
 	}

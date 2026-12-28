@@ -45,7 +45,7 @@ func fields(t reflect.Type, path string) (kind string, rows []string) {
 		at := strings.TrimPrefix(path+"."+name, ".")
 		kind, below := fields(t.Field(i).Type, at)
 		missing := ""
-		if options == "omitempty" {
+		if options == "omitempty" || options == "omitzero" {
 			missing = "yes"
 		}
 		rows = append(append(rows, "`"+at+"` | "+kind+" | "+missing), below...)

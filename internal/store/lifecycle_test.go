@@ -434,7 +434,7 @@ func TestAgentStoppedIsRequeuedNotCancelled(t *testing.T) {
 
 func TestEveryRequeueRecordsTheNode(t *testing.T) {
 	e := newEnv(t)
-	for _, c := range []model.Cause{model.CauseSetup, model.CauseTimeout, model.CauseDisk} {
+	for _, c := range []model.Cause{model.CauseSetup, model.CauseDisk} {
 		id := e.enqueue(NewJob{})
 		e.complete("n1", e.start(id, "n1"), failure(c))
 		e.wantJob(id, "queued")
@@ -442,6 +442,15 @@ func TestEveryRequeueRecordsTheNode(t *testing.T) {
 			t.Errorf("%s: node not recorded", c)
 		}
 	}
+}
+
+func TestTimeoutIsNotRepeated(t *testing.T) {
+	e := newEnv(t)
+	id := e.enqueue(NewJob{})
+	lease := e.start(id, "n1")
+	e.complete("n1", lease, failure(model.CauseTimeout))
+	e.wantJob(id, "infra_failed")
+	e.wantAttempt(lease, "done", "timeout")
 }
 
 func TestCrashBetweenExpiryAndRequeue(t *testing.T) {

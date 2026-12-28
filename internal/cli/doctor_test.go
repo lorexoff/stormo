@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -479,4 +480,58 @@ func TestDoctorHidesTheHomeFolder(t *testing.T) {
 	l := newLocal(t)
 	l.want(model.ExitOK, "doctor", "--help")
 	contains(t, l.out.String(), "address of the coordinator", "names")
+}
+
+func TestDoctorSaysWhatTheFoldersTake(t *testing.T) {
+	l := newLocal(t)
+	check := func(a *App) string {
+		d := &diagnosis{}
+		a.checkFolders(t.Context(), d)
+		if len(d.Checks) != 1 || d.Checks[0].ID != "node.folders" || d.Checks[0].Status != checkOK {
+			t.Fatalf("%+v", d.Checks)
+		}
+		return d.Checks[0].Detail
+	}
+	contains(t, check(l.app), "no folders of projects yet")
+	for folder, size := range map[string]int{"web/lane-0": 1, "web@ana/lane-0": 1 << 20, "api/lane-0": 1} {
+		base := filepath.Join(l.app.Home, "agent", "work", folder)
+		for name, n := range map[string]int{"meta/state.json": 1, "src/f": size} {
+			file := filepath.Join(base, name)
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, make([]byte, n), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	contains(t, check(l.app), "3 folders of 2 projects take about 0.0 GiB, the largest web@ana/lane-0",
+		"stormo agent --keep-folders says when unused ones are emptied")
+	old := doctorLimit
+	defer func() { doctorLimit = old }()
+	doctorLimit = time.Nanosecond
+	contains(t, check(l.app), "take more than")
+}
+
+// A local run empties the folders of projects that no job used for 30 days.
+func TestLocalRunEmptiesOldFolders(t *testing.T) {
+	l := newLocal(t)
+	base := filepath.Join(l.app.localWork(), "old", "lane-0")
+	for _, name := range []string{"meta/state.json", "meta/lock", "src/f"} {
+		file := filepath.Join(base, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	then := time.Now().Add(-31 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(base, "meta"), then, then); err != nil {
+		t.Fatal(err)
+	}
+	l.want(model.ExitOK, "run", "sign")
+	if _, err := os.Stat(filepath.Join(base, "src", "f")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("still there: %v", err)
+	}
 }

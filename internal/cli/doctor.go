@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,15 +20,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lorexoff/stormo/internal/agent"
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/sched"
 	"github.com/lorexoff/stormo/internal/tlsid"
+	"github.com/lorexoff/stormo/internal/update"
+	"github.com/lorexoff/stormo/internal/workspace"
 )
 
 // doctorLimit is what each check has. Changed by tests only.
@@ -193,8 +199,16 @@ func (a *App) checkConnection(ctx context.Context, d *diagnosis, side string, cf
 		d.fail(id("coordinator"), err.Error(), again)
 		return
 	}
+	if side == "node" {
+		c.useBook(a.nodeAddresses(agentConfig{Coordinator: cfg.Coordinator, Fingerprint: cfg.Fingerprint}))
+	}
 	ctx, cancel := context.WithTimeout(ctx, doctorLimit)
 	defer cancel()
+	// With other addresses, which one answered is worth saying.
+	var at string
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		at = i.Conn.RemoteAddr().String()
+	}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Coordinator+route, nil) //nolint:gosec // G704: the user's coordinator
 	if err != nil {
 		d.fail(id("coordinator"), "the URL cannot be used", again)
@@ -209,7 +223,7 @@ func (a *App) checkConnection(ctx context.Context, d *diagnosis, side string, cf
 		d.fail(id("fingerprint"), cfg.Coordinator+": "+err.Error(), "ask an administrator for a new access string, then: "+again)
 		return
 	case err != nil:
-		d.fail(id("coordinator"), cfg.Coordinator+" does not answer: "+err.Error(), elsewhere)
+		d.fail(id("coordinator"), cfg.Coordinator+" does not answer: "+withoutURL(err).Error(), elsewhere)
 		return
 	}
 	defer res.Body.Close()
@@ -219,7 +233,11 @@ func (a *App) checkConnection(ctx context.Context, d *diagnosis, side string, cf
 		d.fail(id("coordinator"), fmt.Sprintf("%s is not a Stormo coordinator (status %d)", cfg.Coordinator, res.StatusCode), again)
 		return
 	}
-	d.ok(id("coordinator"), cfg.Coordinator+" answers")
+	answers, host := cfg.Coordinator+" answers", strings.TrimPrefix(cfg.Coordinator, "https://")
+	if at != host && slices.ContainsFunc(c.book.list(), func(other string) bool { return other != host }) {
+		answers += ", at " + at
+	}
+	d.ok(id("coordinator"), answers)
 	if cfg.Fingerprint == "" {
 		d.ok(id("fingerprint"), "none: the system trusts the certificate")
 	} else {
@@ -264,12 +282,92 @@ func (a *App) checkConnection(ctx context.Context, d *diagnosis, side string, cf
 	case res.StatusCode == http.StatusOK || side == "node" && res.StatusCode == http.StatusNotFound:
 		d.ok(accepted, "the token is accepted")
 		var st api.Status
-		if json.Unmarshal(body, &st) == nil && st.Access != nil { // an older coordinator does not tell
+		told := json.Unmarshal(body, &st) == nil
+		if told && st.Access != nil { // an older coordinator does not tell
 			checkAccess(d, *st.Access)
 		}
+		// A node is told in the header only, a client of 0.2.0 in the status too.
+		theirs := model.OneLine(cmp.Or(res.Header.Get(api.HeaderVersion), st.Version), 64)
+		own, who := a.release(), "this program is"
+		if side == "node" {
+			// The agent that runs can be older than the program that replaced it.
+			if s, err := live.ReadAgent(a.Home); err == nil && s.Alive() && s.Version != "" {
+				own, who = s.Version, "the agent runs"
+			}
+		}
+		d.checkVersion(id("version"), who, own, theirs)
 	default:
 		d.warn(accepted, fmt.Sprintf("the coordinator answers with status %d", res.StatusCode), elsewhere)
 	}
+}
+
+// firstUpdate is the first release that has "stormo update".
+const firstUpdate = "v0.3.0"
+
+// canUpdate says whether the release version has "stormo update".
+func canUpdate(version string) bool { return update.Compare(version, firstUpdate) >= 0 }
+
+// checkVersion compares a version of this machine with the coordinator's. Only
+// two releases have an order: of other builds nothing is to be said.
+func (d *diagnosis) checkVersion(id, who, own, theirs string) {
+	const byHand = "as docs/install.md says"
+	both := who + " " + own + ", the coordinator " + theirs
+	switch {
+	case theirs == "":
+		d.ok(id, who+" "+own+"; the coordinator does not say its version, as one before "+firstUpdate+" does not")
+	case own == theirs:
+		d.ok(id, who+" "+own+", as the coordinator")
+	case !update.IsRelease(own) || !update.IsRelease(theirs):
+		d.ok(id, both+": not compared, as they are not both releases")
+	case update.Compare(own, theirs) < 0:
+		fix := "stormo update"
+		if !canUpdate(own) {
+			fix = "update Stormo here, " + byHand
+		}
+		d.warn(id, both, fix)
+	default:
+		fix := "on the computer of the coordinator: stormo update"
+		if !canUpdate(theirs) {
+			fix = "update Stormo on the computer of the coordinator, " + byHand
+		}
+		d.warn(id, both, fix)
+	}
+}
+
+// checkHold tells why a node that is held takes no jobs. "stormo update" holds it
+// while it has the lock on the folder of the program; anybody else should not.
+func (a *App) checkHold(d *diagnosis) {
+	if _, held := live.Held(a.Home); !held {
+		return
+	}
+	var program string
+	if m, err := a.serviceManager(); err == nil && m.Installed("agent") {
+		program = m.Runs("agent")
+	}
+	if program == "" {
+		program, _ = serviceExecutable()
+	}
+	if updating(program) {
+		d.ok("node.hold", "\"stormo update\" runs: the node takes no jobs until it ends")
+		return
+	}
+	path := filepath.Join(a.Home, "agent", "hold")
+	d.warn("node.hold", "the node takes no jobs: a process keeps "+path+" locked, and no update of this program runs",
+		"find it with: lsof "+word(path)+"; then end it")
+}
+
+// updating says whether an update of the program has its folder locked.
+func updating(program string) bool {
+	file, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		return false
+	}
+	f, err := os.Open(filepath.Dir(file))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK) //nolint:gosec // G115: a descriptor fits
 }
 
 // checkAccess tells what the access of this client is good for, and until when.
@@ -345,8 +443,39 @@ func (a *App) checkNode(ctx context.Context, d *diagnosis) {
 		a.checkOnly(ctx, d, cfg.Only)
 	}
 	a.checkService(ctx, d)
+	a.checkHold(d)
 	a.checkMachine(ctx, d)
 	a.checkSecrets(d)
+	a.checkFolders(ctx, d)
+}
+
+// checkFolders says what the folders of the jobs of this node take.
+func (a *App) checkFolders(ctx context.Context, d *diagnosis) {
+	ctx, cancel := context.WithTimeout(ctx, doctorLimit)
+	defer cancel()
+	lanes, all := workspace.Usage(ctx, filepath.Join(a.Home, "agent", "work"))
+	if len(lanes) == 0 {
+		d.ok("node.folders", "no folders of projects yet")
+		return
+	}
+	var total uint64
+	projects := map[string]bool{}
+	largest := lanes[0]
+	for _, l := range lanes {
+		project, _, _ := strings.Cut(l.Folder, "@")
+		projects[project] = true
+		total += l.Bytes
+		if l.Bytes > largest.Bytes {
+			largest = l
+		}
+	}
+	about := "about"
+	if !all {
+		about = "more than"
+	}
+	d.ok("node.folders", fmt.Sprintf("%d folders of %d projects take %s %.1f GiB, the largest %s with %.1f GiB; "+
+		"stormo agent --keep-folders says when unused ones are emptied",
+		len(lanes), len(projects), about, float64(total)/(1<<30), largest.Name(), float64(largest.Bytes)/(1<<30)))
 }
 
 // checkOnly says whose jobs this node takes. On the computer of the coordinator,

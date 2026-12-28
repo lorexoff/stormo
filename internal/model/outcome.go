@@ -34,7 +34,11 @@ type Tests struct {
 	Executed int `json:"executed"`
 	Failed   int `json:"failed"` // all of them, also those not in Failures
 	Skipped  int `json:"skipped"`
-	Warnings int `json:"warnings,omitempty"` // tests with one, whatever their result, and files that Node counts as one
+	// Set is a hash of the tests that ran, equal for the same ones: see TestKey.
+	Set string `json:"set,omitempty"`
+	// All is that of all the tests in the reports, also the skipped ones.
+	All      string `json:"all,omitempty"`
+	Warnings int    `json:"warnings,omitempty"` // tests with one, whatever their result, and files that Node counts as one
 	// Incomplete means that there can be more failures than Failed: a report is
 	// missing or in doubt, or a command failed without saying why.
 	Incomplete bool `json:"incomplete,omitempty"`
@@ -136,6 +140,12 @@ func (o *Outcome) Bound() {
 		t := *o.Tests // that of the caller stays as it is
 		t.Executed, t.Failed, t.Skipped, t.Warnings = max(0, t.Executed), max(0, t.Failed), max(0, t.Skipped), max(0, t.Warnings)
 		t.Failures, t.Problems = nil, nil
+		if !testKey.MatchString(t.Set) {
+			t.Set = ""
+		}
+		if !testKey.MatchString(t.All) {
+			t.All = ""
+		}
 		size := 0
 		for _, f := range o.Tests.Failures[:min(len(o.Tests.Failures), MaxFailures)] {
 			f = f.bound()
@@ -176,7 +186,11 @@ func OneLine(s string, limit int) string {
 		switch {
 		case r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029':
 			return ' '
-		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
+		case r == '\u200c' || r == '\u200d': // joiners, part of words in some scripts and of emoji
+			return r
+		// What nobody sees but a program reads: Cf has the direction marks and the
+		// tags, which spell whole sentences, and these selectors do the same.
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r >= 0xE0100 && r <= 0xE01EF:
 			return -1
 		}
 		return r

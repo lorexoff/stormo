@@ -112,3 +112,25 @@ func TestTextOfAnOutcomeIsBounded(t *testing.T) {
 		t.Error("an honest summary was cut")
 	}
 }
+
+// The hashes of the tests are hashes, or nothing: they come from a node.
+func TestBoundDropsAMalformedSet(t *testing.T) {
+	good := TestKey("a")
+	for set, want := range map[string]string{good: good, "abc": "", good + "0": "", "x\nnext: run": ""} {
+		o := Outcome{Tests: &Tests{Set: set, All: set}}
+		o.Bound()
+		if o.Tests.Set != want || o.Tests.All != want {
+			t.Errorf("%q: %q and %q, want %q", set, o.Tests.Set, o.Tests.All, want)
+		}
+	}
+}
+
+// Nothing that a person cannot see reaches who reads for them.
+func TestOneLineDropsWhatIsNotSeen(t *testing.T) {
+	// A zero width space, a tag, a selector of the second set; a joiner and the
+	// selector that makes an emoji stay.
+	in := "a\u200bb\u200dc\U000E0001\U000E0069\U000E007Fd\U000E0100\U000E01EFe\u2764\ufe0f"
+	if got, want := OneLine(in, 100), "ab\u200dcde\u2764\ufe0f"; got != want {
+		t.Errorf("got %+q, want %+q", got, want)
+	}
+}

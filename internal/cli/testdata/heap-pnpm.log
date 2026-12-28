@@ -1,0 +1,50 @@
+
+> web@1.0.0 test /home/ana/web
+> node --max-old-space-size=30 oom.js
+
+
+<--- Last few GCs --->
+
+[33083:0x758140c000]       19 ms: Mark-Compact 29.8 (62.6) -> 29.8 (62.6) MB, pooled: 0 MB, 0.83 / 0.00 ms  (average mu = 0.761, current mu = 0.166) allocation failure; scavenge might not succeed
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x1029982e4 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 2: 0x102b98868 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 3: 0x102df8498 v8::internal::Heap::stack() [/usr/local/bin/node]
+ 4: 0x102df6380 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/usr/local/bin/node]
+ 5: 0x102deaea8 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType, v8::internal::AllocationOrigin, v8::internal::AllocationAlignment) [/usr/local/bin/node]
+ 6: 0x102db6e50 v8::internal::FactoryBase<v8::internal::Factory>::NewFixedDoubleArray(int, v8::internal::AllocationType) [/usr/local/bin/node]
+ 7: 0x102fb7de0 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::ConvertElementsWithCapacity(v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::FixedArrayBase>, v8::internal::ElementsKind, unsigned int, unsigned int, unsigned int) [/usr/local/bin/node]
+ 8: 0x102fb7c34 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::GrowCapacityAndConvertImpl(v8::internal::DirectHandle<v8::internal::JSObject>, unsigned int) [/usr/local/bin/node]
+ 9: 0x102fb79f8 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyDoubleElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)5>>::SetLengthImpl(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int, v8::internal::DirectHandle<v8::internal::FixedArrayBase>) [/usr/local/bin/node]
+10: 0x103131528 v8::internal::JSArray::SetLength(v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int) [/usr/local/bin/node]
+11: 0x102f8b5fc v8::internal::ArrayConstructInitializeElements(v8::internal::DirectHandle<v8::internal::JSArray>, v8::internal::Arguments<(v8::internal::ArgumentsType)1>*) [/usr/local/bin/node]
+12: 0x10324d104 v8::internal::Runtime_NewArray(int, unsigned long*, v8::internal::Isolate*) [/usr/local/bin/node]
+13: 0x1038b1f74 Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit [/usr/local/bin/node]
+14: 0x1039a4ca8 Builtins_ConstructHandler [/usr/local/bin/node]
+15: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+16: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+17: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+18: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+19: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+20: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+21: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+22: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+23: 0x103814bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+24: 0x1038128cc Builtins_JSEntryTrampoline [/usr/local/bin/node]
+25: 0x103812570 Builtins_JSEntry [/usr/local/bin/node]
+26: 0x102d3c6e4 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+27: 0x102d3c048 v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>) [/usr/local/bin/node]
+28: 0x102bb07e0 v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*) [/usr/local/bin/node]
+29: 0x10297174c node::builtins::BuiltinLoader::CompileAndCall(v8::Local<v8::Context>, char const*, node::Realm*) [/usr/local/bin/node]
+30: 0x102a38960 node::Realm::ExecuteBootstrapper(char const*) [/usr/local/bin/node]
+31: 0x10294eb58 node::StartExecution(node::Environment*, char const*) [/usr/local/bin/node]
+32: 0x10294eaac node::StartExecution(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>) [/usr/local/bin/node]
+33: 0x10289d88c node::LoadEnvironment(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>, std::__1::function<void (node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>) [/usr/local/bin/node]
+34: 0x1029ec05c node::NodeMainInstance::Run() [/usr/local/bin/node]
+35: 0x102952344 node::Start(int, char**) [/usr/local/bin/node]
+36: 0x197158d7c start [/usr/lib/dyld]
+ ELIFECYCLE  Test failed. See above for more details.
+ WARN   Local package.json exists, but node_modules missing, did you mean to install?

@@ -98,7 +98,10 @@ jobs:
 			contains(t, w.out.String()+w.errs.String(), "secret NPM_TOKEN missing: add it to "+file)
 			if name == "node" { // once the node has told, it is refused at once
 				w.setIntercept(nil)
-				eventually(t, "the refusal", func() bool { return w.run("run", "test", "--fresh") == model.ExitNoNode })
+				// One that is queued just before that ends with the same code, and is no refusal.
+				eventually(t, "the refusal", func() bool {
+					return w.run("run", "test", "--fresh") == model.ExitNoNode && !strings.Contains(w.errs.String(), "queued")
+				})
 				contains(t, w.errs.String(), "n1: secret NPM_TOKEN missing: add it to secrets/example.env")
 			}
 			if read(t, ran) != "x\n" {

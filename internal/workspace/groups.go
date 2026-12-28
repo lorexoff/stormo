@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 )
 
@@ -21,7 +22,17 @@ const groupPrefix = "group-"
 func (w *Workspace) RecordGroup(pid int) (forget func(), err error) {
 	name := filepath.Join(w.meta, groupPrefix+strconv.Itoa(pid))
 	start, _ := platform.ProcessStart(pid) // empty: endGroups looks at the directories
-	if err := os.WriteFile(name, []byte(start), 0o600); err != nil {
+	// New: a job can have left a pipe there, and to write to it would wait.
+	_ = os.Remove(name)
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: a file of the lane
+	if err != nil {
+		return func() {}, err
+	}
+	if _, err := f.WriteString(start); err != nil {
+		_ = f.Close()
+		return func() {}, err
+	}
+	if err := f.Close(); err != nil {
 		return func() {}, err
 	}
 	return func() { _ = os.Remove(name) }, nil // if it stays, the group is not found
@@ -65,7 +76,7 @@ func (w *Workspace) endGroups() {
 // that read its output, one process that works inside the lane is the proof.
 func (w *Workspace) endGroup(pgid int, record string) bool {
 	log := slog.With("group", pgid, "workspace", w.src)
-	recorded, _ := os.ReadFile(record) //nolint:gosec // G304: a file of the lane
+	recorded, _ := nowait.ReadFile(record)
 	start, err := platform.ProcessStart(pgid)
 	switch {
 	case err == nil && len(recorded) > 0:

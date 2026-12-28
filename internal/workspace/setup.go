@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/snapshot"
 )
 
@@ -118,7 +119,7 @@ func (w *Workspace) setupPath() string { return filepath.Join(w.meta, "setup.jso
 
 func (w *Workspace) lastSetup() setupRecord {
 	var r setupRecord
-	if b, err := os.ReadFile(w.setupPath()); err == nil && json.Unmarshal(b, &r) != nil {
+	if b, err := nowait.ReadFile(w.setupPath()); err == nil && json.Unmarshal(b, &r) != nil {
 		return setupRecord{} // a corrupt file only costs a setup
 	}
 	return r
@@ -137,8 +138,14 @@ func (w *Workspace) caches(cacheDirs []string) []string {
 	// What cannot be listed is not watched.
 	_ = filepath.WalkDir(w.src, func(p string, d fs.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(w.src, p)
-		if err != nil || relErr != nil || rel == "." || !cached(filepath.ToSlash(rel), cacheDirs) {
+		if err != nil || relErr != nil || rel == "." {
 			return nil //nolint:nilerr // go on with the rest
+		}
+		if rel == gitDir && d.IsDir() { // new for each job, whatever its files are called
+			return filepath.SkipDir
+		}
+		if !cached(filepath.ToSlash(rel), cacheDirs) {
+			return nil
 		}
 		found = append(found, rel)
 		if d.IsDir() {
@@ -201,10 +208,12 @@ func (w *Workspace) Changed(m snapshot.Manifest) ([]string, error) {
 	}
 	defer root.Close()
 	state := w.loadState()
+	files := &folder{root: root}
+	defer files.close()
 	var changed []string
 	for _, e := range m.Entries {
 		name := filepath.FromSlash(e.Path)
-		if there, _ := current(root, name, state[e.Path], e); there == nil && !holds(root, name, e) {
+		if there, _ := current(files, state[e.Path], e); there == nil && !holds(root, name, e) {
 			changed = append(changed, e.Path)
 		}
 	}
@@ -226,7 +235,7 @@ func holds(root *os.Root, name string, e snapshot.Entry) bool {
 	if !info.Mode().IsRegular() || info.Mode().Perm() != os.FileMode(e.Mode) {
 		return false
 	}
-	f, err := root.Open(name)
+	f, err := nowait.OpenIn(root, name)
 	if err != nil {
 		return false
 	}
@@ -250,7 +259,7 @@ func (w *Workspace) Undeclared(m snapshot.Manifest, cacheDirs []string) ([]strin
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if cached(rel, cacheDirs) {
+		if rel == gitDir || cached(rel, cacheDirs) { // Git makes the first again for each job
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

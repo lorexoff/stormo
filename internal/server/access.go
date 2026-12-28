@@ -346,7 +346,7 @@ func (h *handler) visit(w http.ResponseWriter, r *http.Request, a model.Access, 
 	ctx, cancel := context.WithCancelCause(store.As(r.Context(), accessKey(a.Name)))
 	defer cancel(nil)
 	conn := http.NewResponseController(w) // without a network it has no deadlines
-	known(w)
+	h.known(w)
 	leave, err := h.enter(a, since, func(why error) {
 		cancel(why)
 		_ = conn.SetReadDeadline(time.Now())                   // a body that does not come

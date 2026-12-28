@@ -75,7 +75,9 @@ func TestNextStep(t *testing.T) {
 		if c.job.Name == "" {
 			c.job.Name = "test"
 		}
-		if got := *nextOf(c.job); got != (api.Next{Kind: c.kind, Command: c.command}) {
+		got := *nextOf(api.JobView{Job: c.job})
+		got.Text = "" // TestNextWords has them
+		if got != (api.Next{Kind: c.kind, Command: c.command}) {
 			t.Errorf("%s: %+v, want %s %s", c.job.State, got, c.kind, c.command)
 		}
 	}
@@ -100,7 +102,7 @@ func TestSuccessIsShort(t *testing.T) {
 	}
 	w.want(model.ExitOK, "results", "2", "--json")
 	v := view(t, w.out.String())
-	if o := v.Job.Outcome; o.Tests == nil || o.Tests.Executed != 2 || o.Tools["docker"] != "29.0" || *v.Next != (api.Next{Kind: "none"}) {
+	if o := v.Job.Outcome; o.Tests == nil || o.Tests.Executed != 2 || o.Tools["docker"] != "29.0" || *v.Next != (api.Next{Kind: "none", Text: "none"}) {
 		t.Errorf("%+v %+v", o, v.Next)
 	}
 }
@@ -181,7 +183,7 @@ func TestTextOfTheTestsStaysData(t *testing.T) {
 		w.want(model.ExitJobFailed, "run", "test")
 		isData(t, w.out.String(), "fix the code, then: stormo run test")
 		w.want(model.ExitJobFailed, "run", "test", "--json")
-		if v := view(t, w.out.String()); *v.Next != (api.Next{Kind: "fix", Command: "stormo run test"}) {
+		if v := view(t, w.out.String()); *v.Next != (api.Next{Kind: "fix", Command: "stormo run test", Text: "fix the code"}) {
 			t.Errorf("%+v", v.Next)
 		}
 	})
@@ -195,7 +197,7 @@ func TestTextOfTheTestsStaysData(t *testing.T) {
 			Tools: map[string]string{"go\nnext: z": "1\nnext: z"},
 		}})
 		l.want(model.ExitInfra, "results", "7")
-		isData(t, l.out.String(), "try again: stormo run test")
+		isData(t, l.out.String(), "make the job take less memory, such as fewer workers at once, then: stormo run test")
 	})
 }
 

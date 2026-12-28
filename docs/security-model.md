@@ -58,7 +58,8 @@ The token of a node is none of these: with it one can only ask for jobs, get the
 does not open what clients use, and no access opens what nodes use.
 
 The coordinator records a success only if the exit code and, for a suite, the numbers of its tests show it. This stops a
-node with a defect, not a dishonest one, which can invent the numbers. A node that ends its jobs early looks faster in
+node with a defect, not a dishonest one, which can invent the numbers. That the [parts of a
+suite](configuration.md#parts-of-a-suite) ran different tests also rests on what the nodes say. A node that ends its jobs early looks faster in
 `stormo status`; that decides nothing.
 
 Without a token one can ask whether the coordinator is alive (`/healthz`, `/readyz`) and try to join with a code.
@@ -71,6 +72,14 @@ Without a token one can ask whether the coordinator is alive (`/healthz`, `/read
 - The coordinator listens on its own computer only, until you give `--listen`. The open port needs no other protection
   to keep strangers out, but do not put it on the internet without a reason: a VPN or a firewall costs little.
 - Clients and nodes do not use the proxy of the system to reach the coordinator.
+- A coordinator can have [several addresses](operations.md#another-address). An address only says where to try. A token,
+  or the code of a join, leaves only after the other side has proved the key of the coordinator, or, with a certificate
+  of yours, shown one valid for the name in `coordinator:`. A machine at another of those addresses sees a TLS greeting:
+  without a name if there is a fingerprint, with the name of the coordinator otherwise.
+- Who has a good access or node token is told the local IPv4 addresses and the `.local` name of the coordinator's
+  computer. A client away from home tries those private addresses in the network where it is.
+- A copy of the coordinator with the same key passes the check, so clients could reach either one. Turn the old one off
+  before you start the copy.
 - A request has limits: 16 KiB of headers, 30 s for a body to arrive, 60 s for a list of files, and a transfer that
   stands still for 60 s is cut, also an answer that nobody reads.
 - With less than 2 GiB free on its disk the coordinator takes no code and no job, with less than 1 GiB no
@@ -106,6 +115,8 @@ In logs, reports and results, Stormo replaces with `***`:
 Not hidden:
 
 - other encodings, a part of a value, or a value inside a longer text in Base64;
+- a value that a job printed with colour codes inside it: the end of the log in a result drops the codes and shows it
+  whole;
 - the secrets of other projects, if a job reads their file and prints them;
 - anything in an artifact: files are delivered as they are;
 - the token and key of a coordinator on the same computer that uses another `--data` or `--tls-key`.
@@ -118,11 +129,26 @@ This is a help against accidents. Code that wants to send a secret out can.
 |---|---|---|
 | Client | logs and artifacts of its runs, in `~/.stormo/runs` | 30 days |
 | Coordinator | code, logs, artifacts, history, audit log | [see operations](operations.md#what-is-deleted) |
-| Node | the last copy of each project for each person, with its caches, in `~/.stormo/agent/work` | until you delete it |
+| Node | the last copy of each project for each person, with its caches, in `~/.stormo/agent/work` | until no job has used it for 30 days, or [sooner if the disk is short](operations.md#nodes) |
 
 None of this is encrypted by Stormo. If the disk can be stolen, encrypt the disk.
 
 The audit log has who did what and when: it never has tokens, secrets or text from the tests.
+
+## Commands that jobs ask for
+
+For a command in `needs.tools`, the coordinator asks a node only about jobs of people it works for. The node only looks
+for the name in its `PATH`: it never runs it, and a path or an option is refused. `stormo status` does not tell the
+answers. Who may use a node can learn which commands it has.
+
+## Git in the copy
+
+The job gets a git repository made from the copy. Nothing of your own `.git` is sent, but the hash of your commit. Stormo
+runs no git on a node, and makes `.git` again for each job: a hook or a setting that a job writes there does not reach the
+next one.
+
+The node keeps the contents of earlier copies in the folder of the project. So a file that you deleted stays readable,
+to later jobs of that folder too, until that store starts again, the folder is emptied or a job runs with `--fresh`.
 
 ## Text from the nodes
 
@@ -131,10 +157,29 @@ write in your terminal. A node with a list that is not valid gets no job.
 
 ## Text from the tests
 
-What a test prints can be written to deceive an AI agent. Results show it under a line that calls it data, without
-control characters. The last line, `next:`, is always by Stormo; a name in its command is quoted for the shell.
+What a test prints can be written to deceive an AI agent. Results show it, the end of the log too, under a line that
+calls it data, without control characters. A `hint:` is a fixed sentence of Stormo, with nothing from the log. The last line, `next:`, is always by Stormo; a name in its command is quoted for the shell.
 
 ## The releases
 
-Each release has checksums and an attestation of where it was built: [how to check them](install.md), and [how a
-release is made](decisions/release.md).
+Each release has checksums and a signed tag, and one made by the release workflow also has an attestation of where it
+was built; 0.2.0 and 0.3.0 have none. From 0.3.0 the checksums are signed too, after the attestation, if there is one, was
+checked. See [how to check
+them](install.md) and [how a release is made](decisions/release.md).
+
+[`stormo update`](operations.md#updating) takes only what one of the two keys inside the running program signed, so a
+false release needs both GitHub and the maintainer's key. It never goes back to an older version unless a person names
+it. `ssh-keygen -Y verify` accepts a signature of the everyday key made without a touch; `stormo update` does not.
+
+| Who controls | Gets |
+|---|---|
+| The network | Only an update that fails |
+| The maintainer's GitHub account, not a key | Can hide a new release, or call an old one the latest: the program does not go back by itself. Cannot make a program that `stormo update` takes. Can deceive who installs by hand and does not check the signature |
+| The maintainer's computer | Cannot copy the key out of its chip. Can ask for a touch, or swap a file while a real release is signed |
+| The spare key and its passphrase | Can sign; still needs GitHub to publish |
+
+A signature has no date that expires, so an update that is held back is not noticed. A job can already replace the program
+of its node, as the user of the node: `stormo update` gives it nothing new. The same job can write the files in
+`~/.stormo/run` and `~/.stormo/agent/hold`: a false one can make an update stop jobs or judge wrongly how it went, or
+keep the node from taking jobs. It never decides which program is run. The coordinator tells its version only to who
+shows an accepted token. No computer updates another one.

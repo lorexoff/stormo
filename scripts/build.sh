@@ -16,6 +16,8 @@ sbom=github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
 
 fail() { echo "build: $*" >&2; exit 1; }
 
+# Without both keys nobody could update from this release: see internal/update/allowed_signers.
+env GOENV=off GOFLAGS= go run scripts/keys.go || fail "a release needs the two real keys in internal/update/allowed_signers"
 [ -z "$(git status --porcelain)" ] || fail "the source has changes"
 commit=$(git rev-parse HEAD)
 : >"$out/.modules"

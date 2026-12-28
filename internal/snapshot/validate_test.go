@@ -10,6 +10,7 @@ func TestValidate(t *testing.T) {
 	ok := Manifest{Entries: []Entry{
 		{Path: "a/b", SHA256: sha},
 		{Path: "a/c", Link: "b"},
+		{Path: ".github/.gitignore", SHA256: sha},
 		{Path: strings.Repeat("d", 4096), Link: strings.Repeat("b", 4096)},
 	}}
 	if err := ok.Validate(); err != nil {
@@ -21,6 +22,8 @@ func TestValidate(t *testing.T) {
 		"outside":        {{Path: "../x", SHA256: sha}},
 		"absolute":       {{Path: "/x", SHA256: sha}},
 		"not clean":      {{Path: "a//b", SHA256: sha}},
+		"git":            {{Path: ".git", SHA256: sha}},
+		"git folder":     {{Path: "a/.GIT/x", SHA256: sha}},
 		"repeated":       {{Path: "a", SHA256: sha}, {Path: "a", SHA256: sha}},
 		"also parent":    {{Path: "a", Link: "b"}, {Path: "a/c", SHA256: sha}},
 		"escaping link":  {{Path: "a", Link: "../x"}},

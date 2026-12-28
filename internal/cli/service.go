@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/service"
@@ -135,17 +136,22 @@ func (a *App) service(ctx context.Context, name string, args []string) int {
 	switch verb {
 	case "status":
 		for _, role := range service.Roles {
+			running := false
 			switch {
 			case !m.Installed(role):
 				_, _ = fmt.Fprintf(a.Stdout, "%s: not installed\n", role)
 				continue
 			case m.Running(ctx, role):
+				running = true
 				_, _ = fmt.Fprintf(a.Stdout, "%s: running\n", role)
 			default:
 				_, _ = fmt.Fprintf(a.Stdout, "%s: installed, not running\n", role)
 			}
 			home, log := a.installedService(m, role)
 			_, _ = fmt.Fprintf(a.Stdout, "  file: %s\n  home: %s\n  log: %s\n", m.Path(role), home, log)
+			if running {
+				_, _ = fmt.Fprintf(a.Stdout, "  version: %s\n", runningVersion(home, role))
+			}
 		}
 	case "uninstall":
 		if err := a.ownService(m, role); err != nil {
@@ -166,6 +172,26 @@ func (a *App) service(ctx context.Context, name string, args []string) int {
 		return a.restart(ctx, m, role)
 	}
 	return model.ExitOK
+}
+
+// runningVersion is what the process of a role says about itself. One that runs
+// an earlier version says nothing, and what is left of another one does not count.
+func runningVersion(home, role string) string {
+	var p live.Process
+	var err error
+	if role == "server" {
+		var s live.Server
+		s, err = live.ReadServer(home)
+		p = s.Process
+	} else {
+		var s live.Agent
+		s, err = live.ReadAgent(home)
+		p = s.Process
+	}
+	if err != nil || !p.Alive() || p.Version == "" {
+		return "unknown (before " + firstUpdate + " it is not told)"
+	}
+	return p.Version
 }
 
 // restart starts the installed service again, as it was installed: installing it

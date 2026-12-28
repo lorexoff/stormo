@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
 )
 
@@ -226,6 +227,19 @@ func Refresh(ctx context.Context, info model.NodeInfo) model.NodeInfo {
 	}
 	info.DockerRunning = info.Tools["docker"] != "" && dockerRunning(ctx)
 	return info
+}
+
+// Commands tells which names are a program in the PATH that jobs get, which is that of
+// this process. It only looks, and never for a name that is a path or an option.
+func Commands(names []string) map[string]bool {
+	found := make(map[string]bool, len(names))
+	for _, name := range names {
+		if config.ValidCommand(name) {
+			_, err := exec.LookPath(name)
+			found[name] = err == nil
+		}
+	}
+	return found
 }
 
 func keep[T any](dst *T, resource string) func(T, error) {

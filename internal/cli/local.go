@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +21,7 @@ import (
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/runner"
 	"github.com/lorexoff/stormo/internal/sched"
@@ -45,7 +48,7 @@ func meets(job config.Job, info model.NodeInfo) error {
 		func(string) bool { return true }, time.Now(),
 		sched.Limits{MaxLoadPerCPU: math.Inf(1), MaxLight: 1})
 	if d.Verdict != sched.Assign {
-		return errors.New(d.Reason)
+		return errors.New(strings.ReplaceAll(d.Reason, " of its agent", "")) // there is none here
 	}
 	return nil
 }
@@ -76,6 +79,7 @@ func (a *App) runLocal(ctx context.Context, w work, o runOptions) int {
 	if ctx.Err() != nil {
 		return a.fail(model.ExitInfra, errors.New("interrupted, nothing ran"))
 	}
+	info.Commands = platform.Commands(slices.Collect(maps.Keys(w.job.Needs.Tools)))
 	if err := meets(w.job, info); err != nil {
 		return a.fail(model.ExitNoNode, err)
 	}
@@ -120,7 +124,7 @@ func (a *App) runLocal(ctx context.Context, w work, o runOptions) int {
 		return a.fail(model.ExitInfra, err)
 	}
 	defer running()
-	logFile, err := os.OpenFile(filepath.Join(dir, "log"), os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // G304: a fixed name in the run directory
+	logFile, err := nowait.OpenFile(filepath.Join(dir, "log"), os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return a.fail(model.ExitInfra, err)
 	}
@@ -156,6 +160,7 @@ func (a *App) runLocal(ctx context.Context, w work, o runOptions) int {
 	r := runner.Run(ctx, ws, runner.Request{
 		JobID: id, Node: "this machine", Setup: w.Setup, Job: w.job, Manifest: w.manifest, Fetch: localFetch(w.root, w.manifest),
 		Tools: info.Tools, Fresh: o.fresh, Secrets: secrets, Hide: a.ownSecrets(), Log: out, Only: w.only,
+		Commit: commit, Dirty: dirty,
 	})
 	outcome := r.Outcome()
 	keepArtifacts(ws.Dir(), dir, r.Artifacts, &outcome)
@@ -173,7 +178,13 @@ func (a *App) runLocal(ctx context.Context, w work, o runOptions) int {
 	if err := save(); err != nil {
 		a.notice("result not saved, \"stormo results %s\" will not find it: %v", id, err)
 	}
-	return a.show(v, dir, nil)
+	code := a.show(v, dir, nil)
+	// After the result, which nobody waits for longer. The lane of this run is
+	// locked, and so left alone.
+	if ctx.Err() == nil {
+		workspace.RemoveUnused(a.localWork(), keepFolders, false)
+	}
+	return code
 }
 
 func localFetch(root string, m snapshot.Manifest) workspace.Fetch {
@@ -183,7 +194,7 @@ func localFetch(root string, m snapshot.Manifest) workspace.Fetch {
 	}
 	return func(shas []string, save func(string, io.Reader) error) error {
 		for _, sha := range shas {
-			f, err := os.Open(paths[sha])
+			f, err := nowait.Open(paths[sha])
 			if err != nil {
 				return err
 			}
@@ -203,7 +214,7 @@ func keepArtifacts(workspace, dir string, names []string, o *model.Outcome) {
 		return
 	}
 	var missing []string
-	from, err := os.OpenRoot(workspace)
+	from, err := nowait.Root(workspace)
 	if err == nil {
 		defer from.Close()
 		var to *os.Root
@@ -301,7 +312,7 @@ func (a *App) localResults(ctx context.Context, id string, check bool) int {
 	case running:
 		return a.unfinished(id, v)
 	case check:
-		return a.check(v)
+		return a.check([]part{{id: id, view: v}})
 	}
 	return a.show(v, dir, nil)
 }
@@ -313,9 +324,12 @@ func (a *App) localWait(ctx context.Context, id string, follow bool) int {
 	if err != nil {
 		return a.unknownJob(id)
 	}
-	log, err := os.Open(filepath.Join(dir, "log")) //nolint:gosec // G304: a checked id
-	if err != nil {
+	log, err := nowait.Open(filepath.Join(dir, "log")) // a job on this computer can replace it
+	if errors.Is(err, fs.ErrNotExist) {
 		return a.unknownJob(id)
+	}
+	if err != nil {
+		return a.fail(model.ExitInfra, err)
 	}
 	defer log.Close()
 	out := a.followWriter()
@@ -349,7 +363,7 @@ func (a *App) localJob(ctx context.Context, id, dir string) (v api.JobView, runn
 	if err != nil {
 		return v, false, a.fail(model.ExitInfra, err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "job.json")) //nolint:gosec // G304: a checked id
+	b, err := nowait.ReadFile(filepath.Join(dir, "job.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &v)
 	}

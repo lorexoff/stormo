@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 )
 
@@ -83,7 +83,7 @@ func checkData(out []byte, dir, file string) error {
 // if the name comes from another file.
 func place(file, target string, keys ...string) string {
 	var doc yaml.Node
-	b, err := os.ReadFile(file) //nolint:gosec // G304: the services file of the project
+	b, err := nowait.ReadFile(file)
 	if err != nil || yaml.Unmarshal(b, &doc) != nil || len(doc.Content) == 0 {
 		return config.ServicesFile
 	}

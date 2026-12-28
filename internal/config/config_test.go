@@ -224,3 +224,15 @@ func TestValidNames(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandNames(t *testing.T) {
+	for name, want := range map[string]bool{
+		"psql": true, "x86_64-linux-gnu-g++": true, "_x": true, "python3.12": true, strings.Repeat("a", 64): true,
+		"": false, "../x": false, "/bin/sh": false, "-x": false, ".x": false, "+x": false, "a b": false, "a\n": false, "é": false,
+		strings.Repeat("a", 65): false,
+	} {
+		if ValidCommand(name) != want {
+			t.Errorf("%q: want %v", name, want)
+		}
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/lorexoff/stormo/internal/archive"
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/tlsid"
 )
@@ -142,7 +142,7 @@ func (a *App) lockChoice() (unlock func(), err error) {
 func (a *App) nodeNameFile() string { return filepath.Join(a.Home, "agent", "name") }
 
 func (a *App) nodeName() string {
-	b, _ := os.ReadFile(a.nodeNameFile())
+	b, _ := nowait.ReadFile(a.nodeNameFile())
 	if name := strings.TrimSpace(string(b)); config.ValidName(name) {
 		return name
 	}

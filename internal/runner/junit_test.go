@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,9 +270,13 @@ func TestOutcomeIsStructured(t *testing.T) {
 	ws, req, log := request(t, files{"a_test.py": ""}, job)
 	req.Tools = map[string]string{"go": "1.26.1", "python": "3.14"}
 	o := Run(context.Background(), ws, req).Outcome()
+	ran := []string{model.TestKey("test", "c", "", "ok"), model.TestKey("test", "c", "a_test.py", "bad")}
+	all := append([]string{model.TestKey("test", "c", "", "off")}, ran...)
+	slices.Sort(ran)
+	slices.Sort(all)
 	want := model.Outcome{
 		Cause: model.CauseCommand, ExitCode: model.ExitJobFailed, Stage: StageVerify, Tools: map[string]string{"go": "1.26.1"},
-		Tests: &model.Tests{Executed: 2, Failed: 1, Skipped: 1,
+		Tests: &model.Tests{Executed: 2, Failed: 1, Skipped: 1, Set: model.TestKey(ran...), All: model.TestKey(all...),
 			Failures: []model.Failure{{Package: "c", Test: "bad", File: "a_test.py", Line: 3, Message: "cannot open data/x",
 				Key: model.TestKey("test", "c", "a_test.py", "bad")}}},
 	}
@@ -373,7 +378,7 @@ func TestUnreadableArtifactsFailASuccess(t *testing.T) {
 
 func TestWarningsAreInTheOutcome(t *testing.T) {
 	r := runJob(t, files{"x": ""}, junitJob(writes("a.xml", `<testsuite><testcase name="n"><warning/></testcase></testsuite>`)))
-	if r.ExitCode != model.ExitOK || !reflect.DeepEqual(r.Outcome().Tests, &model.Tests{Executed: 1, Warnings: 1}) {
+	if r.ExitCode != model.ExitOK || !reflect.DeepEqual(r.Outcome().Tests, &model.Tests{Executed: 1, Warnings: 1, Set: model.TestKey(model.TestKey("test", "", "", "n")), All: model.TestKey(model.TestKey("test", "", "", "n"))}) {
 		t.Errorf("%+v", r)
 	}
 	r = runJob(t, files{"x": ""}, junitJob(writes("a.xml", green)))

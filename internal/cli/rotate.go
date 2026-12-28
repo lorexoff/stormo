@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/lorexoff/stormo/internal/archive"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 )
 
@@ -66,7 +67,7 @@ func rotateLog(f *os.File, limit int64) error {
 	if err != nil {
 		return err
 	}
-	in, err := os.Open(path) //nolint:gosec // G304: the file of our own standard error
+	in, err := nowait.Open(path)
 	if err != nil {
 		return err
 	}

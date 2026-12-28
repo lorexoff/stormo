@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -137,6 +138,25 @@ func TestTheListOfANodeNeverOpens(t *testing.T) {
 			if (NodeLimits{Only: got}).Refuses(who) == "" {
 				t.Errorf("%q: %s is let in", wrong, who)
 			}
+		}
+	}
+}
+
+// An agent that cannot look for commands is told from one that was asked for none.
+func TestCommandsMissingOrEmpty(t *testing.T) {
+	for text, want := range map[string]string{`{}`: "", `{"commands":null}`: "", `{"commands":{}}`: `"commands":{}`,
+		`{"commands":{"a":true,"b":false}}`: `"commands":{"a":true,"b":false}`} {
+		var info NodeInfo
+		if err := json.Unmarshal([]byte(text), &info); err != nil {
+			t.Fatal(err)
+		}
+		info.Bound()
+		b, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(b); want == "" && strings.Contains(got, "commands") || !strings.Contains(got, want) {
+			t.Errorf("%s became %s", text, got)
 		}
 	}
 }

@@ -150,7 +150,7 @@ func newRoutes(c *Core) *routes {
 				return err
 			}
 			defer leave()
-			known(w)
+			h.known(w)
 			// A copy: what the server does with the body after this is not for receive.
 			r = r.WithContext(store.As(r.Context(), "node:"+node))
 			if err = h.receive(w, r, limit); err == nil {
@@ -174,9 +174,16 @@ func newRoutes(c *Core) *routes {
 	return rs
 }
 
-// known lifts the limit of a request whose token was accepted: uploads and
-// polls are long. Its body has those of receive.
-func known(w http.ResponseWriter) {
+// known is for a request whose token was accepted: it is told the addresses and the
+// version of the coordinator, and its limit is lifted, because uploads and polls are long. Its body
+// has those of receive.
+func (h *handler) known(w http.ResponseWriter) {
+	if told := h.told.Load(); told != nil && *told != "" {
+		w.Header().Set(api.HeaderAddresses, *told)
+	}
+	if h.cfg.Version != "" {
+		w.Header().Set(api.HeaderVersion, h.cfg.Version)
+	}
 	setReadDeadline(w, time.Time{})
 	if t, ok := w.(*timedWriter); ok {
 		t.lift()

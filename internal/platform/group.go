@@ -49,7 +49,11 @@ func GroupAlive(pgid int) bool { return signalGroup(pgid, 0) }
 // signalGroup reports whether something of the group was running.
 func signalGroup(pgid int, sig syscall.Signal) bool {
 	// kill(-1) would reach every process of the user, kill(0) this one's group.
-	return pgid > 1 && groupThere(runtime.GOOS, syscall.Kill(-pgid, sig)) && !procGroupEnded(pgid)
+	if pgid <= 1 {
+		return false
+	}
+	err := syscall.Kill(-pgid, sig)
+	return groupThere(runtime.GOOS, err) && !procGroupEnded(pgid) || errors.Is(err, syscall.EPERM) && groupEnding(pgid)
 }
 
 // groupThere reads the answer to a signal. EPERM means that none of the group

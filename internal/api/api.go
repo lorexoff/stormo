@@ -21,6 +21,12 @@ const Protocol = 1
 // Headers.
 const (
 	HeaderProtocol = "Stormo-Protocol"
+	// HeaderAddresses is where else the coordinator can be found, with commas, on
+	// its answers to an accepted token. It says where to try, never who is there.
+	HeaderAddresses = "Stormo-Addresses"
+	// HeaderVersion is the version of the coordinator, on the same answers. An
+	// earlier one than 0.3.0 does not tell it.
+	HeaderVersion = "Stormo-Version"
 	// HeaderLease names the attempt that a log or a list of artifacts belongs
 	// to. When it changes, a new attempt has started from the beginning.
 	HeaderLease = "Stormo-Lease"
@@ -82,14 +88,16 @@ func (r *HeartbeatRequest) Bound() {
 
 // HeartbeatResponse lists the leases the node must stop. Only repeats the list the
 // node sent in its limits: a coordinator that does not know it answers without, and
-// would give the node the jobs of everybody.
+// would give the node the jobs of everybody. Look are the commands that jobs in the
+// queue need, for the node to say in NodeInfo.Commands whether it has them.
 type HeartbeatResponse struct {
 	Stop []string `json:"stop,omitempty"`
 	Only []string `json:"only,omitempty"`
+	Look []string `json:"look,omitempty"`
 }
 
-// JobView is a job with its attempts, oldest first. Next and Check are added by
-// the command line, which never takes them from a coordinator.
+// JobView is a job with its attempts, oldest first. Next, Check, Hint and LogEnd
+// are added by the command line, which never takes them from a coordinator.
 type JobView struct {
 	Job      model.Job       `json:"job"`
 	Attempts []model.Attempt `json:"attempts"`
@@ -97,6 +105,10 @@ type JobView struct {
 	Comparison *Comparison `json:"comparison,omitempty"`
 	Next       *Next       `json:"next,omitempty"`
 	Check      *Check      `json:"check,omitempty"`
+	// Hint is a fixed sentence of Stormo about why the job failed, LogEnd the
+	// last lines of its log: data, from the code under test.
+	Hint   string   `json:"hint,omitempty"`
+	LogEnd []string `json:"log_end,omitempty"`
 }
 
 // JobList is the result of several jobs together, in the order they were asked for.
@@ -104,7 +116,24 @@ type JobView struct {
 type JobList struct {
 	Jobs     []JobView `json:"jobs"`
 	ExitCode int       `json:"exit_code"`
-	Next     *Next     `json:"next,omitempty"`
+	// Tests is missing if a suite among the jobs does not tell its own.
+	Tests *TestCount `json:"tests,omitempty"`
+	Check *Check     `json:"check,omitempty"`
+	Next  *Next      `json:"next,omitempty"`
+}
+
+// TestCount is a sum over several jobs.
+type TestCount struct {
+	Executed int `json:"executed"`
+	Failed   int `json:"failed"`
+	Skipped  int `json:"skipped"`
+}
+
+// Add counts the tests of a job, which may have none.
+func (c *TestCount) Add(t *model.Tests) {
+	if t != nil {
+		c.Executed, c.Failed, c.Skipped = c.Executed+t.Executed, c.Failed+t.Failed, c.Skipped+t.Skipped
+	}
 }
 
 // Comparison is with the last complete run of the same suite on Commit without
@@ -135,6 +164,8 @@ const (
 type Next struct {
 	Kind    string `json:"kind"`
 	Command string `json:"command,omitempty"`
+	// Text is what the next: line says before the command, after a job.
+	Text string `json:"text,omitempty"`
 }
 
 // Check says whether a result holds for the code and the configuration of the

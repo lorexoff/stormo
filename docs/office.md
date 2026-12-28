@@ -114,8 +114,8 @@ Then make a [new backup](operations.md#backup). In an old one the accesses of Bo
 
 ## Update
 
-The coordinator first, then each computer when its user likes, with `stormo service restart server|agent` after the new
-program is in place: [updating](operations.md#updating).
+The coordinator first, then each computer when its user likes, with `stormo update` there:
+[updating](operations.md#updating).
 
 ## What it does not protect from
 

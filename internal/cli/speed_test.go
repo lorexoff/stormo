@@ -28,15 +28,15 @@ func TestStatusSpeedLines(t *testing.T) {
 	}
 	w.want(model.ExitOK, "status")
 	contains(t, w.out.String(),
-		"pc-1: offline, 0 heavy, 0 light, \n  speed: the fastest (11 runs)\npc-2:",
+		"pc-1: never connected, 0 heavy, 0 light, \n  speed: the fastest (11 runs)\npc-2:",
 		"\n  speed: about 1.6 times as long as pc-1 for the same jobs (6 runs)\npc-3:",
-		"\n  speed: not known yet (2 of 5 runs)\npc-4:",
+		"\n  speed: too few recent runs to tell (2 of 5)\npc-4:",
 		"\n  speed: about 2.0 times as long as pc-1 for the same jobs (5 runs)\n")
 
 	// The only computer with enough runs has nothing to be compared with.
 	answer.Nodes = []model.Node{node("pc-1", &model.NodeSpeed{Runs: 11}), node("pc-2", &model.NodeSpeed{Runs: 4})}
 	w.want(model.ExitOK, "status")
-	contains(t, w.out.String(), "\n  speed: not known yet (4 of 5 runs)\n")
+	contains(t, w.out.String(), "\n  speed: too few recent runs to tell (4 of 5)\n")
 	if out := w.out.String(); strings.Contains(out, "11 of 5") || strings.Contains(out, "fastest") {
 		t.Errorf("a line for the one that cannot be compared:\n%s", out)
 	}

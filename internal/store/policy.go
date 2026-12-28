@@ -11,8 +11,8 @@ import (
 func next(never bool, past []model.Cause, now model.Cause) (state model.JobState, requeue bool) {
 	retry := now.Infra()
 	state = model.FailedState(now)
-	if now == model.CauseSetup || now == model.CauseTimeout {
-		retry = !slices.Contains(past, now) // once per cause
+	if now == model.CauseSetup {
+		retry = !slices.Contains(past, now) // once
 	}
 	if retry && !never && len(past)+1 < model.MaxAttempts {
 		return model.JobQueued, true

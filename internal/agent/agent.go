@@ -24,7 +24,9 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/runner"
 	"github.com/lorexoff/stormo/internal/snapshot"
@@ -37,6 +39,8 @@ const (
 	// The coordinator holds a request for work for 30 s. An empty answer well
 	// before that means that another agent uses the same token.
 	earlyAnswer = 5 * time.Second
+	// holdEvery is how often an agent that asks for no work looks whether it may.
+	holdEvery = time.Second
 	// fetchPatience is how long a failing download is tried again.
 	fetchPatience = 2 * time.Minute
 )
@@ -46,13 +50,19 @@ const (
 type Config struct {
 	URL, Fingerprint, Token, WorkRoot, SpoolDir string
 	Version                                     string // of the program, told at each heartbeat
+	// Home is where the agent tells its state, and looks whether it may start jobs:
+	// see package live. Empty: neither.
+	Home string
 
 	MaxJobs int              // default 3
 	Limits  model.NodeLimits // those not set are the coordinator's
 	// Only reads again whose jobs this node takes, which Limits.Only says at the
 	// start. While it fails the node takes nobody's. Nil: it never changes.
-	Only       func() ([]string, error)
-	SecretsDir string // holds <project>.env for each project that has secrets
+	Only func() ([]string, error)
+	// KeepFolders is how long the folders of a project stay with no job using
+	// them. 0: for ever.
+	KeepFolders time.Duration
+	SecretsDir  string // holds <project>.env for each project that has secrets
 	// Hide returns what else on this machine a job could read and must not show,
 	// for each job again. Token is hidden anyway. Can be nil.
 	Hide func() []string
@@ -60,9 +70,19 @@ type Config struct {
 	Detect  func(context.Context) model.NodeInfo                 // slow; default platform.Detect
 	Refresh func(context.Context, model.NodeInfo) model.NodeInfo // default platform.Refresh
 
+	// Others, if there is one, is where else to look for the coordinator, asked at
+	// each new connection from any goroutine. Told receives the addresses that its
+	// answers give.
+	Others func() []string
+	Told   func(string)
+
 	HeartbeatEvery time.Duration // default model.HeartbeatEvery
 	Log            *slog.Logger  // default slog.Default
 }
+
+// dialLimit is for all the addresses of the coordinator together: within the limit
+// of a heartbeat.
+const dialLimit = 5 * time.Second
 
 type agent struct {
 	cfg       Config
@@ -73,17 +93,24 @@ type agent struct {
 
 	ready chan struct{} // closed once info is known
 	freed chan struct{} // holds one event: there may be room for a job
+	asked chan []string // holds the commands of one answer to a heartbeat, for looks
+	found chan struct{} // holds one event: looks has something new to tell
+	news  chan struct{} // holds one event: the state for "stormo update" changed
+
+	holding bool // last logged; owned by polls
 
 	secretsErr, onlyErr string // last logged; owned by setInfo
 
 	mu       sync.Mutex // guards what follows, never held during I/O
 	info     model.NodeInfo
+	commands map[string]bool     // which are in the PATH; replaced as a whole by looks
 	projects []string            // with a warm workspace, most recent first
 	attempts map[string]*attempt // by lease: confirmed and not yet delivered
 	pruning  chan struct{}       // closed when the prune in progress ends
 	refused  bool                // the coordinator no longer takes the token
 	unread   bool                // whose jobs to take could not be read again
 	echo     []string            // the list that the last answer to a heartbeat repeated
+	state    live.Agent          // but for its jobs, which are among attempts
 
 	// Changed by tests only.
 	writeLog func(*os.File, []byte) (int, error)
@@ -128,6 +155,9 @@ func newAgent(cfg Config) (*agent, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	if cfg.Others == nil {
+		cfg.Others = func() []string { return nil }
+	}
 	if cfg.Only == nil {
 		only := cfg.Limits.Only
 		cfg.Only = func() ([]string, error) { return only, nil }
@@ -161,6 +191,7 @@ func newAgent(cfg Config) (*agent, error) {
 	// The token goes to the coordinator and nowhere else.
 	transport.Proxy = nil
 	transport.TLSClientConfig = verify
+	tlsid.UseAddresses(transport, dialLimit, cfg.Others)
 	// Longer than an upload may stand still, so a body never leaves before the
 	// coordinator has accepted it.
 	transport.ExpectContinueTimeout = 2 * stallLimit
@@ -169,6 +200,8 @@ func newAgent(cfg Config) (*agent, error) {
 		// A redirect would be an answer nobody checked.
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		ready:  make(chan struct{}), freed: make(chan struct{}, 1),
+		asked: make(chan []string, 1), found: make(chan struct{}, 1), commands: map[string]bool{},
+		news: make(chan struct{}, 1), state: live.Agent{Process: live.Self(cfg.Version)},
 		projects: warmProjects(cfg.WorkRoot), attempts: map[string]*attempt{},
 		writeLog: (*os.File).Write, keepFile: keepFile,
 	}
@@ -203,12 +236,17 @@ func (a *agent) run(ctx context.Context) {
 	defer stopBeating()
 	var beats, work sync.WaitGroup
 	beats.Go(func() { a.heartbeats(beating) })
+	if a.cfg.Home != "" {
+		beats.Go(func() { a.tellState(beating) })
+	}
 
 	workspace.EndLeftovers(a.cfg.WorkRoot) // before any lane is taken
+	go a.sweeps(ctx)                       // not waited for: a stop does not wait for a deletion
 	for _, deliver := range left {
 		work.Go(deliver)
 	}
 	work.Go(func() { a.detection(ctx) })
+	work.Go(func() { a.looks(ctx) })
 	work.Go(func() { a.prunes(ctx) })
 	work.Go(func() { a.polls(ctx, &work) })
 
@@ -252,11 +290,13 @@ func (a *agent) polls(ctx context.Context, work *sync.WaitGroup) {
 	}
 }
 
-// hasRoom waits until fewer than MaxJobs jobs run, the coordinator takes the token
-// and it is sure whose jobs it would give. It returns false when ctx ends.
+// hasRoom waits until fewer than MaxJobs jobs run, the coordinator takes the token,
+// it is sure whose jobs it would give, and "stormo update" does not hold the agent.
+// It returns false when ctx ends.
 // Attempts that only wait for their delivery do not count.
 func (a *agent) hasRoom(ctx context.Context) bool {
 	for ctx.Err() == nil {
+		held := a.onHold()
 		n := 0
 		a.mu.Lock()
 		for _, at := range a.attempts {
@@ -269,12 +309,85 @@ func (a *agent) hasRoom(ctx context.Context) bool {
 		only := a.info.Limits.Only
 		closed := a.refused || a.unread || len(only) > 0 && !slices.Equal(a.echo, only)
 		a.mu.Unlock()
-		if n < a.cfg.MaxJobs && !closed {
+		if n < a.cfg.MaxJobs && !closed && !held {
 			return true
 		}
-		wait(ctx, a.freed)
+		select {
+		case <-a.freed:
+		case <-time.After(holdEvery):
+		case <-ctx.Done():
+		}
 	}
 	return false
+}
+
+// onHold looks whether "stormo update" holds the agent, and says so in its state.
+// Only polls calls it, which alone starts jobs, and between two of them: once the
+// state says it, no job starts until the hold is gone.
+func (a *agent) onHold() bool {
+	id, held := a.lookHold()
+	a.mu.Lock()
+	changed := a.state.Held != id
+	a.state.Held = id
+	a.mu.Unlock()
+	if changed {
+		a.tell()
+	}
+	if held != a.holding {
+		a.holding = held
+		if held {
+			a.log.Info("no job starts here for now: \"stormo update\" holds the agent, or another program that locked the file agent/hold")
+		} else {
+			a.log.Info("jobs can start here again")
+		}
+	}
+	return held
+}
+
+func (a *agent) lookHold() (id string, held bool) {
+	if a.cfg.Home == "" {
+		return "", false
+	}
+	return live.Held(a.cfg.Home)
+}
+
+func (a *agent) tell() {
+	select {
+	case a.news <- struct{}{}:
+	default:
+	}
+}
+
+// tellState keeps the file of the state up to date. It is apart from what it tells
+// of: neither a heartbeat nor a job waits for the disk.
+func (a *agent) tellState(ctx context.Context) {
+	last := ""
+	for {
+		a.mu.Lock()
+		s := a.state
+		for _, at := range a.attempts {
+			// unsaved is set before running ends, and never again.
+			if at.running || at.unsaved {
+				s.Jobs++
+			}
+		}
+		a.mu.Unlock()
+		err := live.WriteAgent(a.cfg.Home, s)
+		if err == nil {
+			last = ""
+			if !wait(ctx, a.news) {
+				return
+			}
+			continue
+		}
+		if text := err.Error(); text != last { // once, not at every try
+			last = text
+			a.log.Warn("cannot say in a file what the agent does, so \"stormo update\" will not know", "err", err)
+		}
+		if !sleep(ctx, a.cfg.HeartbeatEvery) {
+			return
+		}
+	}
 }
 
 func (a *agent) wakePolls() {
@@ -307,6 +420,11 @@ func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGro
 		log.Warn("job not started: this node " + why)
 		return false
 	}
+	// The request for work was open when the hold began.
+	if _, held := a.lookHold(); held {
+		log.Info("job not started: \"stormo update\" holds the agent")
+		return false
+	}
 	// A request on its way ends also when the agent stops: otherwise nobody
 	// would know whether the job has started.
 	confirming := context.WithoutCancel(ctx)
@@ -328,6 +446,7 @@ func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGro
 	a.mu.Lock()
 	a.attempts[at.lease] = at
 	a.mu.Unlock()
+	a.tell()
 	work.Go(func() {
 		defer giveUp()
 		o := a.execute(running, at, got.Job)
@@ -342,6 +461,7 @@ func (a *agent) take(ctx context.Context, got api.Assignment, work *sync.WaitGro
 		a.mu.Lock()
 		at.running = false
 		a.mu.Unlock()
+		a.tell()
 		a.wakePolls()
 		a.deliver(ctx, sending, giveUp, at)
 	})
@@ -358,7 +478,7 @@ func (a *agent) execute(ctx context.Context, at *attempt, job model.Job) model.O
 	if err != nil {
 		return infra(ctx, model.CauseDisk, "", err)
 	}
-	f, err := os.OpenFile(at.logFile(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := nowait.OpenFile(at.logFile(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
 		return infra(ctx, model.CauseDisk, "", err)
 	}
@@ -397,6 +517,7 @@ func (a *agent) execute(ctx context.Context, at *attempt, job model.Job) model.O
 	}
 	r := runner.Run(ctx, ws, runner.Request{
 		JobID: job.ID, Node: job.NodeID, Setup: job.Setup, Job: job.Spec, Manifest: manifest, Tools: tools, Fresh: job.Fresh, Only: job.Only,
+		Commit: job.Commit, Dirty: job.Dirty,
 		Secrets: secrets, Hide: hide, Log: log,
 		Fetch: func(shas []string, save func(string, io.Reader) error) error {
 			return a.fetchContents(ctx, at.Job, job.SnapshotID, shas, save)
@@ -457,7 +578,8 @@ func (a *agent) lane(job model.Job) (*workspace.Workspace, func(), error) {
 		return nil, nil, fmt.Errorf("invalid project name %q or name of who sent the job %q", job.Project, job.Submitter)
 	}
 	folder := model.WorkspaceName(job.Project, job.Submitter)
-	for lane := range a.cfg.MaxJobs {
+	// One more than can run: a sweep may hold one while it empties it.
+	for lane := range a.cfg.MaxJobs + 1 {
 		ws, err := workspace.Open(a.cfg.WorkRoot, folder, lane)
 		if err != nil {
 			return nil, nil, err
@@ -555,6 +677,7 @@ func (a *agent) forget(at *attempt) {
 	a.mu.Lock()
 	delete(a.attempts, at.lease)
 	a.mu.Unlock()
+	a.tell()
 	// If something stays, the next start delivers it again and is refused.
 	if err := os.RemoveAll(at.dir); err != nil {
 		a.log.Error("clean the spool", "job", at.Job, "err", pathless(err))
@@ -568,7 +691,7 @@ var leaseName = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // are skipped. A missing file means no secrets; one that other users can access
 // is refused.
 func LoadSecrets(path string) (map[string]string, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: the user's own file
+	f, err := nowait.Open(path) // a job of this user can replace it
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

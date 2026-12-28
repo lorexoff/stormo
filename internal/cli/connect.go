@@ -94,6 +94,8 @@ func (a *App) connect(ctx context.Context, name string, args []string) int {
 	if err != nil {
 		return a.fail(model.ExitConfig, err)
 	}
+	// Nothing is written before the coordinator has answered.
+	c.book.hold(access.Also)
 	if err := c.call(ctx, callLimit, "GET", "/v1/status", nil, &api.Status{}); err != nil {
 		return a.fail(exitCode(err), err)
 	}
@@ -103,6 +105,7 @@ func (a *App) connect(ctx context.Context, name string, args []string) int {
 	if err := writeYAML(path, cfg); err != nil {
 		return a.fail(model.ExitConfig, err)
 	}
+	c.book.keep()
 	a.notice("connected to %s, saved in %s", cfg.Coordinator, path)
 	return model.ExitOK
 }
@@ -182,6 +185,8 @@ func (a *App) join(ctx context.Context, base, arg string, only []string) (agentC
 	if err != nil {
 		return none, err
 	}
+	c.useBook(a.nodeAddresses(cfg))
+	c.book.hold(access.Also)
 	for pause := a.poll; ; pause = min(2*pause, time.Minute) {
 		err := c.call(ctx, callLimit, "POST", "/v1/agent/join", api.JoinRequest{Code: access.Secret, TokenHash: sum(cfg.Token)}, nil)
 		if err == nil {
@@ -207,6 +212,7 @@ func (a *App) join(ctx context.Context, base, arg string, only []string) (agentC
 		return none, fmt.Errorf("%s has joined but this could not be saved, run the same command again: %w", access.Node, err)
 	}
 	_ = os.Remove(pending) // the next join replaces it
+	c.book.keep()
 	// Only to be shown.
 	_ = os.WriteFile(a.nodeNameFile(), []byte(access.Node+"\n"), 0o600)
 	a.notice("%s has joined %s", access.Node, cfg.Coordinator)

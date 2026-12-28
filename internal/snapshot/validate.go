@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -49,6 +51,10 @@ func (m Manifest) Validate() error {
 		}
 		if e.Link != "" && LinkEscapes(e.Path, e.Link) {
 			return fmt.Errorf("manifest link outside workspace: %s", e.Path)
+		}
+		// Git never lists one: it would be a repository of a stranger in the job.
+		if slices.ContainsFunc(strings.Split(e.Path, "/"), func(part string) bool { return strings.EqualFold(part, ".git") }) {
+			return fmt.Errorf("manifest path inside a .git: %s", e.Path)
 		}
 		if path.Clean(e.Path) != e.Path {
 			return fmt.Errorf("manifest path not clean: %s", e.Path)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/archive"
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/snapshot"
 )
@@ -76,7 +77,33 @@ func (w *Workspace) Dir() string { return w.src }
 // agent dies, so a crash never leaves a lane blocked. The processes that such
 // an agent left in the lane are stopped first.
 func (w *Workspace) Lock() (func(), error) {
-	unlock, err := platform.TryLock(filepath.Join(w.meta, lockName))
+	unlock, err := w.lock()
+	if err != nil {
+		return nil, err
+	}
+	held.Store(w.meta, time.Now())
+	return func() {
+		held.Store(w.meta, time.Now())
+		unlock()
+	}, nil
+}
+
+// lock is Lock for who empties the lane, which is not a use of it.
+func (w *Workspace) lock() (func(), error) {
+	name := filepath.Join(w.meta, lockName)
+	// A job can leave a pipe or a folder there, which would refuse every later
+	// job. Nobody can hold such a lock.
+	if info, err := os.Lstat(name); err == nil && !info.Mode().IsRegular() {
+		root, err := openRoot(w.meta)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if err := removeAll(root, lockName); err != nil {
+			return nil, err
+		}
+	}
+	unlock, err := platform.TryLock(name)
 	if errors.Is(err, platform.ErrLocked) {
 		return nil, ErrLocked
 	}
@@ -153,7 +180,7 @@ func (w *Workspace) Sync(m snapshot.Manifest, fetch Fetch, cacheDirs []string) e
 	if err := w.saveState(state); err != nil {
 		return err
 	}
-	files := &writer{root: root, owner: make(map[snapshot.FileID]string, len(m.Entries))}
+	files := &writer{folder: folder{root: root}, owner: make(map[snapshot.FileID]string, len(m.Entries))}
 	defer files.close()
 	put := func(e snapshot.Entry, r io.Reader) error {
 		err := withAccess(root, path.Dir(e.Path), func() error {
@@ -172,6 +199,8 @@ func (w *Workspace) Sync(m snapshot.Manifest, fetch Fetch, cacheDirs []string) e
 		}
 		return nil
 	}
+	look := &folder{root: root}
+	defer look.close()
 	var shas []string // to fetch
 	missing := map[string][]snapshot.Entry{}
 	for _, e := range m.Entries {
@@ -180,7 +209,7 @@ func (w *Workspace) Sync(m snapshot.Manifest, fetch Fetch, cacheDirs []string) e
 			if err := makeWay(root, e.Path, cacheDirs); err != nil {
 				return err
 			}
-			there, err = current(root, filepath.FromSlash(e.Path), state[e.Path], e)
+			there, err = current(look, state[e.Path], e)
 			return err
 		})
 		if err != nil {
@@ -229,7 +258,7 @@ func (w *Workspace) Sync(m snapshot.Manifest, fetch Fetch, cacheDirs []string) e
 // putCopy gives e the content of a file just written.
 func putCopy(root *os.Root, from string, e snapshot.Entry, put func(snapshot.Entry, io.Reader) error) error {
 	// Open before e takes its place: the disk may take the two names for one.
-	f, err := root.Open(filepath.FromSlash(from))
+	f, err := nowait.OpenIn(root, filepath.FromSlash(from))
 	if err != nil {
 		return err
 	}
@@ -366,7 +395,7 @@ func openRoot(dir string) (*os.Root, error) {
 			return nil, err
 		}
 	}
-	return os.OpenRoot(dir)
+	return nowait.Root(dir)
 }
 
 // withAccess calls f, and once more if it lacks the permission: with dir and
@@ -463,12 +492,16 @@ func remove(root *os.Root, rel string) error {
 
 // current returns what the disk says of the file of an entry, nil if it is not
 // what the copy left there.
-func current(root *os.Root, name string, st fileState, e snapshot.Entry) (fs.FileInfo, error) {
+func current(files *folder, st fileState, e snapshot.Entry) (fs.FileInfo, error) {
 	if st.SHA != e.SHA256 || st.Link != e.Link || st.Mode != e.Mode {
 		return nil, nil
 	}
-	info, err := root.Lstat(name)
+	info, err := files.lstat(e.Path)
 	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	// An empty pipe has the size and can have the date of an empty file.
+	if err == nil && info.Mode().Type() != typeOf(e) {
 		return nil, nil
 	}
 	// A chmod leaves the time of the file as it was.
@@ -479,29 +512,61 @@ func current(root *os.Root, name string, st fileState, e snapshot.Entry) (fs.Fil
 	return info, nil
 }
 
-// writer writes entries. It keeps the last folder open, so that each file is not
-// looked up from the root again.
-type writer struct {
+func typeOf(e snapshot.Entry) fs.FileMode {
+	if e.Link != "" {
+		return fs.ModeSymlink
+	}
+	return 0
+}
+
+// folder keeps the last folder of root it was asked for open, so that each file
+// is not looked up from the root again.
+type folder struct {
 	root *os.Root
 	dir  string // "" when at is nil
 	at   *os.Root
+}
+
+func (f *folder) close() {
+	if f.at != nil {
+		_ = f.at.Close()
+	}
+	f.at, f.dir = nil, ""
+}
+
+func (f *folder) open(dir string) (*os.Root, error) {
+	if f.at != nil && f.dir == dir {
+		return f.at, nil
+	}
+	f.close()
+	at, err := nowait.RootIn(f.root, filepath.FromSlash(dir))
+	if err != nil {
+		return nil, err
+	}
+	f.at, f.dir = at, dir
+	return at, nil
+}
+
+func (f *folder) lstat(p string) (fs.FileInfo, error) {
+	at, err := f.open(path.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	return at.Lstat(path.Base(p))
+}
+
+// writer writes entries.
+type writer struct {
+	folder
 	// owner names the entry that each file already in place belongs to.
 	owner map[snapshot.FileID]string
 }
 
-func (w *writer) close() {
-	if w.at != nil {
-		_ = w.at.Close()
-	}
-	w.at, w.dir = nil, ""
-}
-
-// open returns the folder of an entry, which it creates if needed.
-func (w *writer) open(dir string) (*os.Root, error) {
+// make returns the folder of an entry, which it creates if needed.
+func (w *writer) make(dir string) (*os.Root, error) {
 	if w.at != nil && w.dir == dir {
 		return w.at, nil
 	}
-	w.close()
 	name := filepath.FromSlash(dir)
 	if dir != "." {
 		if err := w.root.MkdirAll(name, 0o700); err != nil {
@@ -513,17 +578,12 @@ func (w *writer) open(dir string) (*os.Root, error) {
 	if err := realParents(w.root, filepath.Join(name, "x")); err != nil {
 		return nil, err
 	}
-	at, err := w.root.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	w.at, w.dir = at, dir
-	return at, nil
+	return w.open(dir)
 }
 
 // apply writes an entry, with the content in r if it is a file.
 func (w *writer) apply(e snapshot.Entry, r io.Reader) (fileState, error) {
-	at, err := w.open(path.Dir(e.Path))
+	at, err := w.make(path.Dir(e.Path))
 	if err != nil {
 		return fileState{}, err
 	}
@@ -605,7 +665,7 @@ func (w *Workspace) statePath() string { return filepath.Join(w.meta, "state.jso
 
 func (w *Workspace) loadState() map[string]fileState {
 	state := map[string]fileState{}
-	if b, err := os.ReadFile(w.statePath()); err == nil {
+	if b, err := nowait.ReadFile(w.statePath()); err == nil {
 		// A corrupt file only costs a full rewrite.
 		_ = json.Unmarshal(b, &state)
 	}

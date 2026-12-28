@@ -20,7 +20,34 @@ defaults:
     shell: bash
 
 jobs:
+  # On main: did a pull request already test these very files? Then the jobs
+  # below are skipped, and the run succeeds: a release asks for that. Without a
+  # sure answer they all run.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the runs of CI and their artifacts
+      pull-requests: read # which one became this commit
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(scripts/tested.sh)
+          [ -z "$run" ] || echo "::notice::these files passed CI in run $run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
   check:
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -31,8 +58,22 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+      # What scripts/tested.sh looks for on main: the tree that was checked out,
+      # which for a pull request is its merge with main.
+      - if: github.event_name == 'pull_request'
+        run: |
+          git rev-parse 'HEAD^{tree}' >"$RUNNER_TEMP/tree"
+          echo "TREE=$(cat "$RUNNER_TEMP/tree")" >>"$GITHUB_ENV"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tree-${{ env.TREE }}
+          path: ${{ runner.temp }}/tree
+          overwrite: true # a job that runs again
 
   test:
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,10 +105,14 @@ jobs:
             make test-race PKGS="$packages"
             ;;
           sim) make test-sim ;;
-          all) make check test ;;
+          # One package at a time: together they slow each other down, and tests that
+          # look at the clock fail.
+          all) make check test GOFLAGS=-p=1 ;;
           esac
 
   docker:
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -82,6 +127,8 @@ jobs:
 
   # A release that cannot be built shows here, before its tag.
   build:
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -4,7 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
+	"path/filepath"
 )
 
 // migrations take the database from version i to i+1. Released entries never
@@ -130,7 +133,7 @@ func migrate(db *sql.DB, path string, migrations []string) error {
 		return errNewer
 	}
 	if version > 0 && version < len(migrations) {
-		if err := backup(db, fmt.Sprintf("%s.v%d.bak", path, version)); err != nil {
+		if err := backup(db, backupOf(path, version)); err != nil {
 			return fmt.Errorf("back up before migrating: %w", err)
 		}
 	}
@@ -140,6 +143,93 @@ func migrate(db *sql.DB, path string, migrations []string) error {
 		}
 	}
 	return nil
+}
+
+// Schema is the version of the tables of the database at path. It creates nothing and migrates nothing.
+func Schema(path string) (version int, err error) {
+	if _, err := os.Stat(path); err != nil {
+		return 0, err
+	}
+	db, err := connect(path, synced)
+	if err != nil {
+		return 0, err
+	}
+	err = db.QueryRow(`PRAGMA user_version`).Scan(&version)
+	return version, errors.Join(err, db.Close())
+}
+
+// Known is the Schema of a database that this program has opened. It refuses a
+// newer one.
+func Known() int { return len(migrations) }
+
+func backupOf(path string, version int) string { return fmt.Sprintf("%s.v%d.bak", path, version) }
+
+// PutBack puts the copy that a migration from version made in the place of the
+// database, which stays beside it as aside. Only for when nobody wrote after the
+// migration, and with no server on it. Whenever it is cut, there is a database at
+// path, and each file is still there under a name.
+func PutBack(path string, version int) (aside string, err error) {
+	bak := backupOf(path, version)
+	db, err := sql.Open("sqlite", "file:"+url.PathEscape(bak)+"?mode=ro")
+	if err != nil {
+		return "", err
+	}
+	var found int
+	err = db.QueryRow(`PRAGMA user_version`).Scan(&found)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return "", fmt.Errorf("open %s: %w", bak, err)
+	}
+	if found != version {
+		return "", fmt.Errorf("%s is of version %d, not %d", bak, found, version)
+	}
+	for n := 1; ; n++ {
+		aside = path + ".failed"
+		if n > 1 {
+			aside += fmt.Sprintf(".%d", n)
+		}
+		if err = os.Link(path, aside); !errors.Is(err, fs.ErrExist) {
+			break // never over one of another time
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	// They belong to the database that leaves. With the other one, SQLite would write
+	// into it what they hold.
+	sides := []string{"-wal", "-shm"}
+	for _, side := range sides {
+		if err := os.Link(path+side, aside+side); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	if err := syncFolder(path); err != nil {
+		return "", err
+	}
+	for _, side := range sides {
+		if err = os.Remove(path + side); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		err = nil
+	}
+	if err == nil {
+		err = os.Rename(bak, path)
+	}
+	if err != nil {
+		for _, side := range sides {
+			_ = os.Link(aside+side, path+side)
+		}
+		return "", err
+	}
+	return aside, syncFolder(path)
+}
+
+func syncFolder(path string) error {
+	d, err := os.Open(filepath.Dir(path)) //nolint:gosec // G304: the folder of the database
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func migrateOne(db *sql.DB, statements string, version int) error {

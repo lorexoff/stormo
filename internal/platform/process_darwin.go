@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,9 +44,24 @@ func GroupDirs(ctx context.Context, pgid int) []string {
 	return dirs
 }
 
+// Of sys/proc.h.
+const (
+	zombie  = 5      // SZOMB
+	exiting = 0x2000 // P_WEXIT
+)
+
+// groupEnding reports whether something of a group that signals no longer reach is
+// still in its exit, which on a busy machine can last: it runs nothing any more, but
+// it is there, with what the system has not yet taken from it.
+func groupEnding(pgid int) bool {
+	all, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
+	return err == nil && slices.ContainsFunc(all, func(k unix.KinfoProc) bool {
+		return k.Proc.P_stat != zombie && k.Proc.P_flag&exiting != 0
+	})
+}
+
 // processEnded reports whether pid has ended and waits to be collected.
 func processEnded(pid int) bool {
-	const zombie = 5 // SZOMB of sys/proc.h
 	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	return err == nil && k.Proc.P_stat == zombie
 }

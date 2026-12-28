@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/config"
@@ -201,6 +202,7 @@ func (c *Core) Dispatch(ctx context.Context) error {
 		return err
 	}
 	c.forgetReasons(jobs)
+	c.noteCommands(jobs)
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -320,4 +322,30 @@ func (c *Core) forgetReasons(waiting []model.Job) {
 		}
 	}
 	c.reasons = kept
+}
+
+// noteCommands keeps the queued jobs that need commands, which the next heartbeat of
+// each node asks about: the oldest of each person, then the second of each, so that
+// nobody's jobs fill all the questions.
+func (c *Core) noteCommands(queued []model.Job) {
+	var turns [][]model.Job // the first of each person, then the second of each...
+	had := map[string]int{}
+	for _, j := range queued {
+		for name := range j.Spec.Needs.Tools {
+			if !slices.Contains(config.Tools, name) {
+				person := model.Person(j.Submitter)
+				n := had[person]
+				had[person]++
+				if n == len(turns) {
+					turns = append(turns, nil)
+				}
+				turns[n] = append(turns[n], model.Job{Submitter: j.Submitter, ForcedNode: j.ForcedNode, Spec: config.Job{Needs: j.Spec.Needs}})
+				break
+			}
+		}
+	}
+	asking := slices.Concat(turns...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asking, c.askers = asking, len(had)
 }

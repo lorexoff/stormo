@@ -81,7 +81,7 @@ func TestOnlyFailedTests(t *testing.T) {
 			w.set(c, "")
 			w.want(model.ExitOK, "run", "test", "--failed", "--json")
 			v := view(t, w.out.String())
-			if o := v.Job.Outcome; !o.Partial || o.Tests.Executed != 1 || len(v.Job.Only) != 1 || *v.Next != (api.Next{Kind: "run", Command: "stormo run test"}) {
+			if o := v.Job.Outcome; !o.Partial || o.Tests.Executed != 1 || len(v.Job.Only) != 1 || *v.Next != (api.Next{Kind: "run", Command: "stormo run test", Text: "run the whole job"}) {
 				t.Errorf("%+v %+v", v.Job, v.Next)
 			}
 			w.want(model.ExitOK, "results", v.Job.ID)

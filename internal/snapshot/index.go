@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 const (
@@ -46,7 +48,7 @@ func statStamp(info fs.FileInfo) (stamp, bool) {
 		return stamp{}, false
 	}
 	return stamp{
-		Size: info.Size(), Mode: uint32(info.Mode()), MTime: info.ModTime().UnixNano(), CTime: changeTime(st),
+		Size: info.Size(), Mode: uint32(info.Mode()), MTime: info.ModTime().UnixNano(), CTime: ChangeTime(st),
 		Inode: st.Ino, Device: uint64(st.Dev), //nolint:gosec,unconvert // G115: only compared; the type depends on the system
 	}, true
 }
@@ -86,7 +88,7 @@ func openIndex(file, root string) *index {
 		return nil
 	}
 	x := &index{path: file, device: st.Device}
-	if b, err := os.ReadFile(file); err == nil { //nolint:gosec // G304: the caller names the index
+	if b, err := nowait.ReadFile(file); err == nil {
 		var saved indexFile
 		if json.Unmarshal(b, &saved) == nil && saved.Version == indexVersion {
 			x.files = saved.Files

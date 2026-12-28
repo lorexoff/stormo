@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 )
 
@@ -22,7 +23,7 @@ const (
 // was near: after a longer time the clock can be wrong, and nothing is deleted once.
 func (a *App) clockIsTrusted() bool {
 	marker, now := filepath.Join(a.Home, "last-run"), time.Now()
-	b, _ := os.ReadFile(marker) //nolint:gosec // G304: a fixed name
+	b, _ := nowait.ReadFile(marker)
 	last, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
 	if writeFile(marker, []byte(now.Format(time.RFC3339)+"\n")) != nil {
 		return false

@@ -1,0 +1,7 @@
+# The keys whose signature makes a release good, in the format of ssh-keygen:
+#   ssh-keygen -Y verify -f allowed_signers -I release -n stormo-release -s SHA256SUMS.sig <SHA256SUMS
+# "release" is the everyday key, "recovery" the one used only if that is lost.
+# Exactly two, from a .pub file each: with fewer scripts/build.sh makes no release, and "stormo update" takes none.
+# A false key must never look like a real one: with some of them anybody can sign.
+release namespaces="stormo-release,git" sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBKI3GqM4v9MigOTEeJkhb+VIq5Ybp3AGLVYYnzEV1qSNOVF9R6/PcZ2U4QnZOq2vzyb+VjqupTExc2w3qUk0PFYAAAAEc3NoOg==
+recovery namespaces="stormo-release,git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILdFeChGT6NM6J29ulFdr1oO+kJMFZfA/6yME65pJFsO

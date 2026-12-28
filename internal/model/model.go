@@ -204,6 +204,9 @@ type NodeInfo struct {
 	DockerRunning bool              `json:"docker_running"`
 	OnAC          bool              `json:"on_ac"`
 	PowerIssues   []string          `json:"power_issues"`
+	// Commands tells which of those the coordinator asked about are in the PATH that
+	// jobs get. Missing, and not empty, from an agent that cannot look for them.
+	Commands map[string]bool `json:"commands,omitzero"`
 	// Secrets are the names, never the values, of the secrets of each project.
 	Secrets map[string][]string `json:"secrets,omitempty"`
 	Limits  NodeLimits          `json:"limits,omitzero"`

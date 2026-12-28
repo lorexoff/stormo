@@ -15,6 +15,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 )
 
 // readReport parses the report file name under root, which links cannot leave.
@@ -45,7 +46,7 @@ func VerifyJUnit(root, cwd string, s *config.Suite, files []string, secrets []st
 			v.Problems = append(v.Problems, fmt.Sprintf("no report matches %q: make suite.run write it there, or fix suite.reports (paths from the project root)", pattern))
 		}
 	}
-	dir, err := os.OpenRoot(root)
+	dir, err := nowait.Root(root)
 	if err != nil {
 		v.Problems, v.Incomplete = append(v.Problems, err.Error()), true
 		return v

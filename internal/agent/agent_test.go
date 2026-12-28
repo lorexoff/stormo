@@ -27,6 +27,7 @@ import (
 
 	"github.com/lorexoff/stormo/internal/api"
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/live"
 	"github.com/lorexoff/stormo/internal/model"
 	"github.com/lorexoff/stormo/internal/server"
 	"github.com/lorexoff/stormo/internal/snapshot"
@@ -37,6 +38,13 @@ import (
 // TestMain hides the real docker from every test of the package: pruning
 // removes containers and volumes.
 func TestMain(m *testing.M) {
+	if home := os.Getenv("STORMO_TEST_HOLD"); home != "" { // the process that a test kills
+		if _, err := live.TakeHold(home); err != nil {
+			panic(err)
+		}
+		time.Sleep(time.Minute)
+		return
+	}
 	dir, err := os.MkdirTemp("", "stormo-agent-test-")
 	if err != nil {
 		panic(err)
@@ -354,6 +362,22 @@ func TestJobRunsAndIsDelivered(t *testing.T) {
 		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 			t.Fatalf("%s: %v %v", dir, info.Mode(), err)
 		}
+	}
+}
+
+func TestJobOnANodeHasGitAndItsCommit(t *testing.T) {
+	c := newCoordinator(t)
+	commit := strings.Repeat("ab", 20)
+	first := c.job(c.submit(config.Job{Run: "true"})).Job
+	r, err := c.core.Submit(t.Context(), "test", api.SubmitRequest{Project: "example", Name: "git", SnapshotID: first.SnapshotID, Commit: commit, Dirty: true,
+		Spec: config.Job{Weight: config.WeightLight, Run: `git diff --exit-code && git ls-files && echo "$STORMO_COMMIT $STORMO_DIRTY"`}})
+	must(t, err)
+	c.start(c.config())
+	if j := c.finished(r.ID); j.State != model.JobSucceeded {
+		t.Fatalf("got %s %+v", j.State, j.Outcome)
+	}
+	if log := c.file(r.ID, "log"); !strings.Contains(log, "\na.txt\n"+commit+" true\n") {
+		t.Errorf("log %q", log)
 	}
 }
 

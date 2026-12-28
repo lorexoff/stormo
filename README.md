@@ -76,7 +76,8 @@ flowchart LR
   coordinator -- "result" --> you
 ```
 
-Clients and nodes open every connection, so only the coordinator needs an open port, and it can be on a VPN. If a node
+Clients and nodes open every connection, so only the coordinator needs an open port, and it can have several addresses,
+such as one in a VPN. If a node
 disappears during a job, the job starts again on another one, and only one result counts.
 [Architecture](docs/architecture.md) has the rest.
 
@@ -141,8 +142,8 @@ on: what to do if it does not connect, how to start all this by itself, and how
 
 - One coordinator. While it does not answer, `stormo run` runs the job on your own computer, unless you [forbid
   it](docs/configuration.md#the-client-configyaml).
-- A node runs one heavy job at a time, and a suite is not split over several nodes by itself: [make a job of each part
-  and run them with one command](docs/agents.md#a-big-suite-on-several-computers).
+- A node runs one heavy job at a time. A suite runs on several nodes only if its runner can cut it and the job says
+  [`shards`](docs/agents.md#a-big-suite-on-several-computers).
 - People can [keep their computers for themselves and share others](docs/office.md), but nothing separates those whose
   jobs run on the same node, and who controls the coordinator can run code on every node.
 - Only a job with a [`suite`](docs/configuration.md#suites) proves that tests ran. For any other command, success is
@@ -158,6 +159,8 @@ container, services with Docker on macOS and Linux, and coordinator and nodes th
 Not tried yet, only covered by automatic tests that stand in for them:
 
 - a Linux computer that is neither a container nor WSL 2;
+- a real change of the coordinator's address, the emptying of unused folders on a node in use, and a suite in parts on two
+  computers;
 - the reports of Flutter, Cargo, Gradle, Maven, PHPUnit, Pest, RSpec and .NET: what `stormo init` proposes for them
   comes from their documentation. [Those that were tried](docs/configuration.md#what-each-runner-needs) are listed
   with what they need.

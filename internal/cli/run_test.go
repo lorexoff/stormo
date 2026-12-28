@@ -255,6 +255,34 @@ func TestLostSubmitResponseDoesNotRunTwice(t *testing.T) {
 	})
 }
 
+func TestLocalRunHasGitAndItsCommit(t *testing.T) {
+	l := newLocal(t)
+	l.configure("https://127.0.0.1:1", "")
+	write(t, filepath.Join(l.app.Cwd, "stormo.yaml"), `project: example
+jobs:
+  look:
+    run: git diff --exit-code && git ls-files && echo "commit ${STORMO_COMMIT-none} ${STORMO_DIRTY-none}"
+  change:
+    run: echo more >>a.txt && git diff --exit-code
+`, 0o600)
+	look := func(want string) {
+		t.Helper()
+		l.want(model.ExitOK, "run", "look", "--json")
+		contains(t, read(t, l.runs(view(t, l.out.String()).Job.ID, "log")), "\na.txt\n", "\ncommit "+want+"\n")
+	}
+	look("none none")
+	git(t, l.app.Cwd, "add", "-A")
+	git(t, l.app.Cwd, "commit", "-qm", "one")
+	head := strings.TrimSpace(git(t, l.app.Cwd, "rev-parse", "HEAD"))
+	look(head + " false")
+	write(t, filepath.Join(l.app.Cwd, "new.txt"), "new", 0o600)
+	look(head + " true")
+	l.want(model.ExitJobFailed, "run", "change")
+	if got := git(t, l.app.Cwd, "status", "--porcelain"); got != "?? new.txt\n" {
+		t.Errorf("the project has changed: %q", got)
+	}
+}
+
 func TestFallbackOnlyBeforeSubmit(t *testing.T) {
 	const dead = "https://127.0.0.1:1"
 	t.Run("connection refused", func(t *testing.T) {
@@ -927,5 +955,27 @@ func TestKilledLocalRunReadConcurrently(t *testing.T) {
 	wg.Wait()
 	if n := wrong.Load(); n != 0 {
 		t.Errorf("%d of 1600 did not answer 2", n)
+	}
+}
+
+// A job can put a pipe in the place of its own folder: to open it would wait.
+func TestLocalArtifactsFromAPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "src")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan model.Outcome, 1)
+	go func() {
+		o := model.Outcome{Success: true}
+		keepArtifacts(pipe, t.TempDir(), []string{"x"}, &o)
+		done <- o
+	}()
+	select {
+	case o := <-done:
+		if o.Success {
+			t.Error("a pipe was taken for a folder")
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("it waits")
 	}
 }

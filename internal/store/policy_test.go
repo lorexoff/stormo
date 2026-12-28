@@ -30,9 +30,9 @@ func TestNext(t *testing.T) {
 		{false, nil, setup, model.JobQueued},
 		{false, causes{setup}, setup, model.JobFailed},
 		{false, causes{lost}, setup, model.JobQueued},
-		{false, nil, timeout, model.JobQueued},
+		{false, nil, timeout, model.JobInfraFailed}, // never by itself: it would hold a node for twice the limit
 		{false, causes{timeout}, timeout, model.JobInfraFailed},
-		{false, causes{lost}, timeout, model.JobQueued},
+		{false, causes{lost}, timeout, model.JobInfraFailed},
 		{false, causes{lost, disk}, setup, model.JobFailed},
 		{false, causes{lost, disk}, timeout, model.JobInfraFailed},
 		{false, causes{lost}, disk, model.JobQueued},

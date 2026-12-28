@@ -2,7 +2,8 @@ package snapshot
 
 import "syscall"
 
-func changeTime(st *syscall.Stat_t) int64 { return st.Ctim.Nano() }
+// ChangeTime is when anything of a file last changed, in nanoseconds.
+func ChangeTime(st *syscall.Stat_t) int64 { return st.Ctim.Nano() }
 
 // localDisk accepts the file systems known to date every change with the clock
 // of this machine. Network and shared folders (NFS, SMB, FUSE, 9p, virtiofs)

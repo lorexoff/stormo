@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/lorexoff/stormo/internal/archive"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 )
 
@@ -62,7 +63,7 @@ func owner(dir *os.File, path string) (string, error) {
 		}
 	}
 	file := filepath.Join(path, ownerName)
-	b, err := os.ReadFile(file) //nolint:gosec // G304: a fixed name in a folder of Stormo
+	b, err := nowait.ReadFile(file)
 	if err == nil && ownerID.Match(b) {
 		return string(b), nil
 	}

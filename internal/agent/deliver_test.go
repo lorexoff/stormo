@@ -613,3 +613,53 @@ func TestAnswersOfAnotherServerCountForNothing(t *testing.T) {
 		}
 	}
 }
+
+// A job can put a pipe in the place of its own folder: to open it would wait.
+func TestDeliveryFromAPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "src")
+	must(t, syscall.Mkfifo(pipe, 0o600))
+	done := make(chan error, 1)
+	go func() { done <- (&agent{}).keepArtifacts(context.Background(), &attempt{}, pipe, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a pipe was taken for a folder")
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("it waits")
+	}
+}
+
+// A job can put pipes where the agent reads and writes: the place comes back.
+func TestAPipeInTheSpoolIsNotWaitedFor(t *testing.T) {
+	c := newCoordinator(t)
+	cfg := c.config()
+	cfg.MaxJobs = 1
+	stop := c.start(cfg)
+	eventually(t, "the node", func() bool { return len(c.beats()) > 0 })
+	evil := "for d in '" + cfg.SpoolDir + "'/*/; do rm -f \"$d/log\"; mkfifo \"$d/log\" \"$d/artifact-0\"; done; echo x >out"
+	j := c.finished(c.submit(config.Job{Run: evil, Artifacts: []string{"out"}}))
+	if !strings.Contains(j.Outcome.Summary+j.Outcome.Reason, "not a regular file") {
+		t.Errorf("got %s %+v", j.State, j.Outcome)
+	}
+	if j := c.finished(c.submit(config.Job{Run: "true"})); j.State != model.JobSucceeded {
+		t.Fatalf("the next job: %s %+v", j.State, j.Outcome)
+	}
+	stop()
+
+	// And those a start reads.
+	left := filepath.Join(cfg.SpoolDir, strings.Repeat("a", 32))
+	must(t, os.MkdirAll(left, 0o700))
+	must(t, os.RemoveAll(infoFile(cfg.SpoolDir)))
+	must(t, syscall.Mkfifo(filepath.Join(left, "attempt.json"), 0o600))
+	must(t, syscall.Mkfifo(infoFile(cfg.SpoolDir), 0o600))
+	before := len(c.beats())
+	c.start(cfg)
+	eventually(t, "the node again", func() bool { return len(c.beats()) > before })
+
+	secrets := filepath.Join(t.TempDir(), "web.env")
+	must(t, syscall.Mkfifo(secrets, 0o600))
+	if _, err := LoadSecrets(secrets); err == nil {
+		t.Error("read the secrets from a pipe")
+	}
+}

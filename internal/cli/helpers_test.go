@@ -58,6 +58,9 @@ func process() int {
 		panic(err)
 	}
 	app := &App{Stdout: os.Stdout, Stderr: os.Stderr, Home: os.Getenv("STORMO_HOME"), Cwd: cwd, detect: nodeInfo}
+	if version := os.Getenv("STORMO_CLI_TEST_VERSION"); version != "" {
+		return release(ctx, app, version)
+	}
 	return app.Run(ctx, os.Args[1:])
 }
 

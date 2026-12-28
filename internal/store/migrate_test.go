@@ -102,3 +102,73 @@ func TestPragmas(t *testing.T) {
 		}
 	}
 }
+
+func TestPutBack(t *testing.T) {
+	e := newEnvOn(t, Open)
+	id := e.enqueue(NewJob{})
+	e.s.Close()
+	known := Known()
+	migrated := func() {
+		t.Helper()
+		s, err := open(e.path, e.clk.now, append(slices.Clone(migrations), `DROP TABLE nodes`), synced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := Schema(e.path); err != nil || v != known+1 {
+			t.Fatalf("version %d, %v", v, err)
+		}
+	}
+	for _, name := range []string{".failed", ".failed.2"} { // never over that of another time
+		migrated()
+		// What a server that was killed leaves: with the other database it would be
+		// written into that.
+		for _, side := range []string{"-wal", "-shm"} {
+			if err := os.WriteFile(e.path+side, []byte("of the new one"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		aside, err := PutBack(e.path, known)
+		if err != nil || aside != e.path+name {
+			t.Fatalf("%q, %v", aside, err)
+		}
+		for _, side := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(e.path + side); err == nil {
+				t.Errorf("%s stays", side)
+			}
+			if b, _ := os.ReadFile(aside + side); string(b) != "of the new one" {
+				t.Errorf("%s was not kept: %q", side, b)
+			}
+		}
+		if fi, err := os.Stat(e.path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%v, %v", fi, err)
+		}
+		e.s, err = Open(e.path, e.clk.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.wantJob(id, "queued")
+		e.s.Close()
+	}
+	// Without a good copy nothing is touched.
+	migrated()
+	if err := os.Rename(backupOf(e.path, known), backupOf(e.path, known-1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{known, known - 1} {
+		if _, err := PutBack(e.path, version); err == nil {
+			t.Errorf("version %d was put back", version)
+		}
+	}
+	if v, err := Schema(e.path); err != nil || v != known+1 {
+		t.Errorf("version %d, %v", v, err)
+	}
+	if _, err := os.Stat(e.path + ".failed.3"); err == nil {
+		t.Error("set aside for nothing")
+	}
+	if _, err := Schema(e.path + ".none"); err == nil {
+		t.Error("a database that is not there has a version")
+	}
+}

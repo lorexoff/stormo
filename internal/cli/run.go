@@ -23,6 +23,7 @@ import (
 	"github.com/lorexoff/stormo/internal/archive"
 	"github.com/lorexoff/stormo/internal/config"
 	"github.com/lorexoff/stormo/internal/model"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/platform"
 	"github.com/lorexoff/stormo/internal/snapshot"
 )
@@ -43,6 +44,7 @@ type work struct {
 	// changes since. It may have to wait for git.
 	tree       func() (commit string, dirty bool)
 	only       []model.Failure
+	shard      bool   // a part of a job of the project, whose name is not in it
 	snapshotID string // of the manifest, once the coordinator has it
 }
 
@@ -68,7 +70,7 @@ var machineID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // Without the id of this home only the earlier runs from the folder are lost.
 func (a *App) source(p project) string {
 	path := filepath.Join(a.Home, "machine-id")
-	id, err := os.ReadFile(path) //nolint:gosec // G304: a fixed name in the home of Stormo
+	id, err := nowait.ReadFile(path)
 	if err != nil || !machineID.Match(id) {
 		id = []byte(newKey())
 		if err := errors.Join(os.MkdirAll(a.Home, 0o700), writeFile(path, id)); err != nil {
@@ -114,7 +116,19 @@ func (a *App) run(ctx context.Context, name string, args []string) int {
 		return a.runSeveral(ctx, p, pos, o)
 	}
 	w := work{project: p, name: pos[0]}
-	if code := a.prepare(&w); code != model.ExitOK {
+	if code := a.find(&w); code != model.ExitOK {
+		return code
+	}
+	if w.job.Shards != nil && !o.failed {
+		switch {
+		case o.follow:
+			return a.partsHere(w, "--follow")
+		case o.localServices:
+			return a.partsHere(w, "--allow-local-services")
+		}
+		return a.runSeveral(ctx, p, pos, o)
+	}
+	if code := a.capture(&w); code != model.ExitOK {
 		return code
 	}
 	if o.failed {
@@ -125,20 +139,16 @@ func (a *App) run(ctx context.Context, name string, args []string) int {
 	return a.start(ctx, w, o)
 }
 
-// prepare finds the job that w names and captures the code. Unless it returns
-// ExitOK, it has said why.
-func (a *App) prepare(w *work) int {
-	if code := a.find(w); code != model.ExitOK {
-		return code
-	}
-	return a.capture(w)
-}
-
-// find looks for the job that w names, as prepare does.
+// find looks for the job that w names. Unless it returns ExitOK, it has said why.
 func (a *App) find(w *work) int {
 	p := w.project
 	var ok bool
 	if w.job, ok = p.Jobs[w.name]; !ok {
+		for base, j := range p.Jobs {
+			if names, _ := config.Parts(base, j); slices.Contains(names, w.name) {
+				return a.mistake(fmt.Errorf("unknown job %s: it is a part of %s: stormo run %s", w.name, base, base))
+			}
+		}
 		return a.failNext(model.ExitConfig, fmt.Errorf("unknown job %s, available: %s",
 			w.name, strings.Join(slices.Sorted(maps.Keys(p.Jobs)), ", ")), &api.Next{Kind: api.NextFix, Command: "stormo jobs"})
 	}
@@ -325,7 +335,7 @@ func (a *App) upload(ctx context.Context, c *client, w work) (string, error) {
 		}
 	}
 	a.notice("uploading %s", model.Count(len(snap.Missing), "file"))
-	for left := snap.Missing; len(left) > 0; {
+	for left, empty := snap.Missing, 0; len(left) > 0; {
 		n := 0
 		err := patient(ctx, func() (err error) {
 			n, err = c.uploadStream(ctx, root, files, left)
@@ -353,8 +363,12 @@ func (a *App) upload(ctx context.Context, c *client, w work) (string, error) {
 				return "", err
 			}
 		}
-		if len(now.Missing) >= len(left) {
-			return "", err // nothing did
+		// One large file can be cut with nothing whole arrived, as when the address of
+		// the coordinator changes: a second such round is the end.
+		if len(now.Missing) < len(left) {
+			empty = 0
+		} else if empty++; empty == 2 {
+			return "", err
 		}
 		a.notice("%v; going on with the last %s", err, model.Count(len(now.Missing), "file"))
 		left = now.Missing
@@ -412,7 +426,7 @@ func addFile(out *api.ContentWriter, root *os.Root, e snapshot.Entry) error {
 	changed := func(err error) error {
 		return &refusal{code: model.ExitInfra, message: "the file changed while it was being sent: " + err.Error()}
 	}
-	f, err := root.Open(filepath.FromSlash(e.Path))
+	f, err := nowait.OpenIn(root, filepath.FromSlash(e.Path))
 	if err != nil {
 		return changed(err)
 	}
@@ -545,7 +559,8 @@ func (c *client) job(ctx context.Context, id string) (v api.JobView, err error) 
 	// the command line to say.
 	v.Job.Outcome.Bound()
 	plainJob(&v.Job)
-	v.Next, v.Check = nil, nil
+	movedTests(&v)
+	v.Next, v.Check, v.Hint, v.LogEnd = nil, nil, "", nil
 	if v.Comparison != nil {
 		v.Comparison.Command = ""
 	}
@@ -831,6 +846,9 @@ func (a *App) results(ctx context.Context, name string, args []string) int {
 		return code
 	}
 	id := pos[0]
+	if len(pos) > 1 && *check {
+		return a.checkSeveral(ctx, pos)
+	}
 	if len(pos) > 1 {
 		return a.onlyOne(name, id)
 	}
@@ -852,7 +870,7 @@ func (a *App) results(ctx context.Context, name string, args []string) int {
 		return a.unfinished(id, v)
 	}
 	if *check {
-		return a.check(v)
+		return a.check([]part{{id: id, view: v}})
 	}
 	return a.conclude(ctx, c, v)
 }

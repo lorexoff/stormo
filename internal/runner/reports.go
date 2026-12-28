@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lorexoff/stormo/internal/config"
+	"github.com/lorexoff/stormo/internal/nowait"
 	"github.com/lorexoff/stormo/internal/report"
 	"github.com/lorexoff/stormo/internal/snapshot"
 	"github.com/lorexoff/stormo/internal/workspace"
@@ -68,7 +69,7 @@ func findReports(root, pattern string, caches []string) ([]string, error) {
 // removes nothing if a match is a file of the copy under another name, through
 // a link or in another case, which CheckReports cannot see.
 func removeReports(root string, patterns, caches []string, m snapshot.Manifest) error {
-	dir, err := os.OpenRoot(root)
+	dir, err := nowait.Root(root)
 	if err != nil {
 		return err
 	}
